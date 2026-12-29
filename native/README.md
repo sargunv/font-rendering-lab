@@ -20,6 +20,16 @@ Open the generated results/compare.html locally for full-frame quality sweeps an
 
 The measured directory preserves the recorded run summaries, per-lap data and error tables. To audit timing coverage without rebuilding, copy measured to an empty results directory and run `python lab/checkruns.py` and `python lab/compute.py`. The coverage check expects the supplied Android matrix. For a new desktop-only run use run.sh. To include phone data in a local report, copy only the phone logs into results, then rerun compute.py and report.py with the generated images present.
 
+## Label GPU cost
+
+After running the steps above, run `python lab/color.py` and `python lab/labels.py`. The latter needs Vulkan timestamp and pipeline statistics queries. Each timed configuration first renders the normal 20-frame sequence again and checks every PNG against the viewer inputs. The benchmark then uses the same native camera, style and 2× density, with one label in the scene. Both binaries include the same [instrumentation](label.patch). Only the specimen benchmark enables it.
+
+For each renderer and scene the GPU warms up for 450 ms. At each camera position we settle placement and prime both batch sizes. We repeat each symbol draw 16 or 144 times, including native halo draws where present. Background and other commands are unchanged. We time render passes with GPU timestamps and alternate the batch order across five pairs. Each pair gives an incremental time per label of `(long_ns - short_ns) / 128 / 1000` microseconds. Both vertex and fragment counts must increase. The viewer reports the median of five estimates and the median across the 20 frame medians.
+
+The [raw measurements](measured/labels.jsonl.gz) contain one JSON record per scene and method. Each frame holds five arrays of short and long durations in nanoseconds, extra fragment invocations and extra vertex invocations. The [packer](lab/label_data.py) checks coverage and computes the viewer data and CSV. To use the recorded run during packing, copy the archive to results instead of running the label benchmark.
+
+Repeated draws reuse cached data and touch the same pixels. GPU clocks can change with load, including as the camera moves through the sequence. For example, the large text test moves by less than one pixel but its frame times can vary substantially. Do not attribute those changes to subpixel position alone. Timings exclude shaping, cache construction, CPU rasterization, uploads and the optional browser halo. They estimate throughput for warm draws. Multiplying these values by the number of labels on a map would ignore batching, cache behavior, overlap and other map work.
+
 ## Mode names
 
 Run the original binary for base and the prototype binary for other modes. For example, `SCENE=pan STEPS=120 LAPS=3 MLN_RENDER_BACKEND=webgpu PATH_MODE=local ./src-bin` measures SF. Setting SAVE to a directory writes one PNG per step instead of timing. DESKTOP=1 sets the logical viewport to 1024 × 768. The default is 360 × 800 at DPR=2.

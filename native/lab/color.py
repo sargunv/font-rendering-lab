@@ -5,6 +5,7 @@ import json
 import shutil
 import tempfile
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 from run import run
@@ -21,7 +22,7 @@ cases = {
 }
 
 
-def draw(case, mode, font, text, size):
+def draw(case, mode, font, text, size, temp):
     folder = Path("results/color") / case / mode
     folder.mkdir(parents=True, exist_ok=True)
     style = {
@@ -62,33 +63,41 @@ def draw(case, mode, font, text, size):
     )
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    temp = Path(tmp)
-    assets = temp / snapshot
-    assets.mkdir()
-    shutil.copy("src/tools/bench/fixtures.json", assets / "fixtures.json")
-    (assets / "styles").mkdir()
-    (assets / "styles/liberty.json").write_text(
-        '{"version":8,"sources":{},"layers":[]}'
-    )
-    for name in ["shields.ttf", "color.ttf"]:
-        shutil.copy(
-            Path("src/tools/render-test/testdata/mln-rs/assets/glyphs") / name, assets
+@contextmanager
+def color_assets():
+    with tempfile.TemporaryDirectory() as tmp:
+        temp = Path(tmp)
+        assets = temp / snapshot
+        assets.mkdir()
+        shutil.copy("src/tools/bench/fixtures.json", assets / "fixtures.json")
+        (assets / "styles").mkdir()
+        (assets / "styles/liberty.json").write_text(
+            '{"version":8,"sources":{},"layers":[]}'
         )
-    for name, checksum in fonts.items():
-        font = Path("extra-fonts") / name
-        if not font.exists():
-            font.parent.mkdir(exist_ok=True)
-            urllib.request.urlretrieve(
-                "https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.051/fonts/"
-                + name,
-                font,
+        for name in ["shields.ttf", "color.ttf"]:
+            shutil.copy(
+                Path("src/tools/render-test/testdata/mln-rs/assets/glyphs") / name,
+                assets,
             )
-        assert hashlib.sha256(font.read_bytes()).hexdigest() == checksum
-        shutil.copy(font, assets)
-    for scene, (font, text, size) in cases.items():
-        for mode in ("raster", "direct"):
-            print(scene, mode, flush=True)
-            draw(scene, mode, font, text, size)
-        if scene == "emoji":
-            draw(scene, "bitmap", "NotoColorEmoji.ttf", text, size)
+        for name, checksum in fonts.items():
+            font = Path("extra-fonts") / name
+            if not font.exists():
+                font.parent.mkdir(exist_ok=True)
+                urllib.request.urlretrieve(
+                    "https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.051/fonts/"
+                    + name,
+                    font,
+                )
+            assert hashlib.sha256(font.read_bytes()).hexdigest() == checksum
+            shutil.copy(font, assets)
+        yield temp
+
+
+if __name__ == "__main__":
+    with color_assets() as temp:
+        for scene, (font, text, size) in cases.items():
+            for mode in ("raster", "direct"):
+                print(scene, mode, flush=True)
+                draw(scene, mode, font, text, size, temp)
+            if scene == "emoji":
+                draw(scene, "bitmap", "NotoColorEmoji.ttf", text, size, temp)

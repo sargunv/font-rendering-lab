@@ -1,0 +1,99 @@
+--- a/crates/backends/wgpu/src/bench.rs
++++ b/crates/backends/wgpu/src/bench.rs
+@@ -492,3 +492,6 @@
+         assert_eq!(pass_ticks(&[100, 150, 300, 200]), None);
+     }
+ }
++
++/// Extra replays of each text draw in the isolated specimen benchmark.
++pub static LABEL_REPLAYS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+--- a/crates/backends/wgpu/src/gpu.rs
++++ b/crates/backends/wgpu/src/gpu.rs
+@@ -1518,5 +1518,18 @@
+             open.pending_dynamic = Some(dynamic);
+         }
+         self.pending_draws.push(BundleDraw::from(draw));
++        #[cfg(feature = "bench")]
++        {
++            let extra = crate::bench::LABEL_REPLAYS.load(std::sync::atomic::Ordering::Relaxed);
++            if extra != 0 {
++                let pipeline = self.pipelines.require(draw.pipeline)?;
++                let shader = self.shaders.require(pipeline.tags.shader)?;
++                if shader.name().to_ascii_lowercase().contains("symbol") {
++                    for _ in 0..extra {
++                        self.pending_draws.push(BundleDraw::from(draw));
++                    }
++                }
++            }
++        }
+         Ok(())
+     }
+--- a/tools/bench/src/main.rs
++++ b/tools/bench/src/main.rs
+@@ -11,6 +11,8 @@
+ use support::{fixtures::Fixtures,map::HeadlessMap};
+ fn main(){
+  tracing_subscriber::fmt().with_max_level(tracing::Level::WARN).init();
++ let profile = std::env::var_os("PROFILE_LABEL").is_some();
++ if profile { mln_wgpu::bench::measure_render_passes(); }
+  let mut bench=scenario::Bench::default();
+  let snapshot=Fixtures::open(&mut bench);
+  let opt=|n:&str|std::env::var(n).unwrap_or_default();
+@@ -52,6 +54,57 @@
+  println!("GPU {:?}",bench.gpu);
+  map.settle();map.wait_for_gpu();
+  let cold=start.elapsed().as_secs_f64()*1000.;
++ if profile {
++    use mln_wgpu::bench::{LABEL_REPLAYS, take_gpu_time};
++    use std::sync::atomic::Ordering::Relaxed;
++    assert!(visual);
++    let low: u32 = 16;
++    let high: u32 = opt("HIGH").parse().unwrap_or(144);
++    assert!(high > low);
++    let rounds = opt("ROUNDS").parse().unwrap_or(5);
++    let mut results = Vec::new();
++    for frame in 0..steps {
++        map.jump(&camera(frame));
++        map.settle();
++        map.wait_for_gpu();
++        let _ = take_gpu_time();
++        let mut measure = |replays: u32| {
++            LABEL_REPLAYS.store(replays - 1, Relaxed);
++            let before = map.pipeline_statistics().unwrap_or_default();
++            map.draw_frame();
++            map.wait_for_gpu();
++            let elapsed = take_gpu_time().expect("GPU timestamps").as_nanos() as i64;
++            let stats = map.pipeline_statistics().expect("pipeline statistics");
++            (elapsed, stats.fragment_shader_invocations-before.fragment_shader_invocations,
++             stats.vertex_shader_invocations-before.vertex_shader_invocations)
++        };
++        // Let dynamic clocks settle under this shader before sampling the first angle.
++        if frame == 0 {
++            let start = std::time::Instant::now();
++            while start.elapsed() < std::time::Duration::from_millis(450) {
++                measure(high);
++            }
++        }
++        // Warm each command sequence before alternating the measurement order.
++        measure(low);
++        measure(high);
++        let mut samples = Vec::new();
++        for round in 0..rounds {
++            let (short,long) = if (frame+round)%2==0 {
++                (measure(low),measure(high))
++            } else {
++                let long=measure(high);
++                (measure(low),long)
++            };
++            assert!(long.1>short.1 && long.2>short.2,"missing label draw: {short:?} {long:?}");
++            samples.push([short.0,long.0,(long.1-short.1) as i64,(long.2-short.2) as i64]);
++        }
++        LABEL_REPLAYS.store(0,Relaxed);
++        results.push(samples);
++    }
++    println!("PROFILE {}",serde_json::json!({"low":low,"high":high,"frames":results}));
++    return;
++ }
+  if !opt("SAVE").is_empty(){
+   let dir=std::path::PathBuf::from(opt("SAVE")); std::fs::create_dir_all(&dir).unwrap();
+   for i in 0..steps {

@@ -1,4 +1,4 @@
-import { scenes, methods, devices, maps, groups, paths } from './catalog.js';
+import { scenes, methods, devices, groups, paths } from './catalog.js';
 import { load, draw, invalidate, zoom } from './viewer.js';
 import { details } from './metrics.js';
 
@@ -42,15 +42,16 @@ function read() {
     halo: q.get('halo') === '1',
     width: Math.round(num('width', 1, 16, 5)),
     ink: /^[0-9a-f]{6}$/i.test(q.get('ink')) ? '#' + q.get('ink') : '#ffffff',
-    panel: val('panel', ['methods', 'quality', 'timing'], map ? 'timing' : 'quality'),
+    panel: val('panel', ['methods', 'quality', 'timing', 'label'], map ? 'timing' : 'quality'),
     device: val('device', Object.keys(devices), scene === 'map-stock' ? 'linux' : 'motogplay2024'),
-    map: val('map', Object.keys(maps), map ? scene.slice(4) : 'pan'),
+    map: scene === 'map-pan' && q.get('map') === '4x' ? '4x' : scene.slice(4),
     measure: val(
       'measure',
       Array.from($('measure').options, (o) => o.value),
       'ms_per_frame',
     ),
   };
+  if (!map && s.panel === 'timing') s.panel = 'label';
   if (s.zoom < 0.25) s.zoom = 0;
   show();
 }
@@ -67,7 +68,7 @@ function save() {
     q.set('ink', s.ink.slice(1));
   }
   if (s.panel === 'timing') for (const k of ['panel', 'device', 'map', 'measure']) q.set(k, s[k]);
-  else if (s.panel === 'methods' && !s.color) q.set('panel', 'methods');
+  else if (s.panel !== 'quality') q.set('panel', s.panel);
   history.replaceState(null, '', '#' + q);
 }
 function scenesNav() {
@@ -92,7 +93,6 @@ function scenesNav() {
     }
     $('chooser').append(section);
   }
-  for (const [k, [name]] of Object.entries(devices)) $('device').append(new Option(name, k));
 }
 function choose(key) {
   if (s.scene === key) return;
@@ -101,6 +101,7 @@ function choose(key) {
     view: s.view,
     device: key === 'map-stock' ? 'linux' : s.device,
   });
+  if (s.panel === 'label' && !key.startsWith('map-')) q.set('panel', 'label');
   for (const k of ['a', 'b']) if (has(data.scenes[key], s[k])) q.set(k, s[k]);
   if (s.color && s.halo) {
     q.set('halo', '1');
@@ -183,10 +184,14 @@ function position() {
   $('position').textContent = value;
   $('frame').setAttribute('aria-valuetext', 'Frame ' + (s.frame + 1) + ' of 20, ' + value);
 }
-function step(delta) {
-  s.frame = (s.frame + delta + 20) % 20;
+function setFrame(frame) {
+  s.frame = frame;
+  if (s.panel === 'label') details(data, s);
   position();
   invalidate();
+}
+function step(delta) {
+  setFrame((s.frame + delta + 20) % 20);
 }
 function stop() {
   clearInterval(timer);
@@ -226,9 +231,7 @@ function events() {
   $('play').onclick = play;
   $('frame').oninput = (e) => {
     stop();
-    s.frame = +e.target.value;
-    position();
-    invalidate();
+    setFrame(+e.target.value);
   };
   $('frame').onchange = save;
   $('prev').onclick = () => {

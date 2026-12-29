@@ -4,6 +4,10 @@
 
 The smallest change worth considering is a demand-sized raster plus the existing CPU distance transform, a six-unit margin, and tighter smoothing for generated glyphs. That gets much of the improvement with cheaper cache misses. Geometric distances improve fine stems, rotation and halo edges further at essentially the same warm cost. No hybrid or orientation switch was worth its extra code, mixed atlas and variable per-frame cost here.
 
+## Label timings and map timings
+
+[Label GPU cost](../README.md#label-gpu-cost) measures warm draws for each specimen in microseconds on the Radeon 780M. The [label CSV](../../docs/data/labels.csv) uses frame numbers 1 through 20. The map times below and in [speed.csv](speed.csv) measure a separate workload that includes all map layers and CPU work. They cannot tell you how long a single label takes to draw.
+
 ## What wins where
 
 | Use case | Choice | Evidence and cost |

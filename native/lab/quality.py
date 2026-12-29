@@ -86,13 +86,16 @@ def style(scene):
     return str(path)
 
 
-def render(scene, mode):
-    steps = int(os.getenv("SAMPLES", "20"))
-    case = (
+def camera(scene):
+    return (
         scene
         if scene in ["pan", "curve", "pitch", "zoom", "large", "tiny"]
         else "rotate"
     )
+
+
+def render(scene, mode):
+    steps = int(os.getenv("SAMPLES", "20"))
     out = Path("results/quality") / scene / mode
     if (out / f"{steps - 1:03}.png").exists():
         return
@@ -102,7 +105,7 @@ def render(scene, mode):
     run(
         actual,
         {
-            "SCENE": case,
+            "SCENE": camera(scene),
             "STYLE": style(scene),
             "STEPS": str(steps),
             "SAVE": str(out),

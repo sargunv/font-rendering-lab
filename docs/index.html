@@ -124,21 +124,27 @@
         <p class="caption" id="notes"></p>
         <div class="tabs" role="group" aria-label="Measurement panel">
           <button data-panel="quality">Image quality</button>
-          <button data-panel="timing">Map performance</button>
+          <button data-panel="label">Label GPU cost</button>
+          <button data-panel="timing">Whole-map performance</button>
           <button data-panel="methods">Renderers</button>
         </div>
         <section id="details">
           <div id="quality"></div>
+          <div id="label" hidden></div>
           <div id="timing" hidden>
+            <p class="scope" id="scope"></p>
             <div class="filters">
               <label
                 >Device
                 <select id="device"></select
               ></label>
-              <label
-                >Map
-                <select id="map"></select
-              ></label>
+              <label id="viewport" hidden
+                >Viewport
+                <select id="map">
+                  <option value="pan">2048 × 1536 · 2×</option>
+                  <option value="4x">1440 × 3200 · 4×</option>
+                </select>
+              </label>
               <label
                 >Measure
                 <select id="measure">
@@ -156,7 +162,8 @@
         <footer>
           Rendered with <a href="https://github.com/maplibre/mln-rs">mln-rs</a>
           <a href="data/quality.csv" download>Quality CSV</a>
-          <a href="data/speed.csv" download>Timing CSV</a>
+          <a href="data/labels.csv" download>Label GPU CSV</a>
+          <a href="data/speed.csv" download>Whole-map CSV</a>
           <a href="https://github.com/sargunv/font-rendering-lab/tree/main/native"
             >Reproduce the experiment</a
           >
@@ -185,7 +192,20 @@
         coverage is available for six scenes. Results depend on the reference and are only a guide
         to perceived sharpness.
       </p>
-      <h3>What does the timing measure?</h3>
+      <h3>How much GPU time does this label use?</h3>
+      <p>
+        Each frame uses the same label, camera and native rendering path as the image above. With
+        the glyphs ready, we time two batches on a Radeon 780M using Vulkan timestamps. Only the
+        text draws repeat. We subtract the shorter batch from the longer one and divide by the extra
+        repetitions. The frame value is the median of five pairs. The sequence value is the median
+        of all 20 frame values.
+      </p>
+      <p>
+        This estimates warm GPU throughput in microseconds per label. Reuse of the same pixels and
+        cached data can help. Layout, rasterization into an atlas, uploads and the browser preview
+        are outside the measurement. These numbers cannot predict map FPS.
+      </p>
+      <h3>How fast is the whole map?</h3>
       <p>
         Separate runs on real maps used native wgpu over Vulkan, including three physical Android
         phones. A warm lap precedes each measurement. The renderer waits for queued GPU work at the
@@ -202,7 +222,7 @@
       <p>
         The color demo computes a silhouette from each captured frame’s alpha and draws a halo
         behind it in your browser. It is an illustration of a separate halo channel. The native
-        color paths skip text halos. Color examples have no device timing or quality rankings here.
+        color paths skip text halos. The label timings cover the native color draws alone.
       </p>
       <p>
         <a href="https://github.com/sargunv/font-rendering-lab/blob/main/native/measured/README.md"

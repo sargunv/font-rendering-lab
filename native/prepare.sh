@@ -15,6 +15,7 @@ for tree in base src; do
     export GIT_CEILING_DIRECTORIES="$here"
     git apply --no-index --check "../$tree.patch"
     git apply --no-index "../$tree.patch"
+    git apply --no-index "../label.patch"
     if [[ ${SKIP_SPIRV:-0} != 1 ]]; then
       bash .config/mise/tasks/deps/spirv
     fi

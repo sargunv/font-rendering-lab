@@ -7,6 +7,7 @@ import json
 import shutil
 from pathlib import Path
 
+from label_data import summarize
 from PIL import Image, ImageChops
 from run import modes
 
@@ -74,6 +75,7 @@ def rows(key):
 
 meta = {
     "scenes": index,
+    "labels": summarize(root / "labels.jsonl.gz", index, dest / "data/labels.csv"),
     "quality": rows("quality"),
     "speed": rows("speed"),
     "crosscheck": rows("independent"),

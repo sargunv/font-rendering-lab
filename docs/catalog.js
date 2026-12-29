@@ -199,13 +199,6 @@ export const devices = {
   HBNLX9: ['Huawei HBN-LX9 · 2×', 120, '720 × 1600'],
   linux: ['Radeon 780M', 0, '2048 × 1536'],
 };
-export const maps = {
-  pan: 'San Francisco',
-  tokyo: 'Tokyo',
-  turn: 'Tilted SF',
-  stock: 'SF · PBF control',
-  '4x': 'SF · 4× density',
-};
 export const paths = {
   info: 'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5m-3-13-4 16',

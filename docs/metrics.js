@@ -1,4 +1,4 @@
-import { methods, devices, maps } from './catalog.js';
+import { methods, devices, scenes } from './catalog.js';
 const $ = (id) => document.getElementById(id);
 const badge = (m, i) =>
   '<span class="name"><b class="badge ' +
@@ -57,18 +57,45 @@ function quality(data, s, keys) {
         ' for B.</p>',
     );
 }
+function labelCost(data, s, keys) {
+  const rows = keys.map((m) => data.labels[s.scene]?.[m]);
+  const costs = rows.map((r) => [r?.frames[s.frame], r?.median]);
+  const max = Math.max(0.01, ...rows.flatMap((r) => r?.frames ?? []));
+  const chart = keys
+    .map((m, i) => badge(m, i) + costs[i].map((v) => bar(v, max, i, ' µs')).join(''))
+    .join('');
+  const scope = s.color
+    ? 'The browser silhouette halo is excluded.'
+    : 'Any native halo is included.';
+  $('label').innerHTML =
+    '<p class="scope">Estimated GPU time per full label · Radeon 780M · 2× density</p>' +
+    '<div class="metrics"><strong>Renderer</strong><strong>Frame ' +
+    (s.frame + 1) +
+    '</strong><strong>20-frame median</strong>' +
+    chart +
+    '</div>' +
+    '<p class="note">Warm, repeated draws of this label at the captured size. ' +
+    scope +
+    ' CPU work, glyph preparation and viewer zoom are excluded. GPU clocks can shift timings even when the label barely moves. Use the median for comparisons.' +
+    (rows.some((r) => !r) ? ' Supersampled references are untimed.' : '') +
+    '</p>';
+}
 function timing(data, s, keys) {
+  const scene = s.scene.slice(4);
+  const supported = Object.keys(devices).filter((d) =>
+    data.speed.some((r) => r.scene === scene && r.device === d),
+  );
+  if (!supported.includes(s.device)) s.device = supported[0];
+  $('device').replaceChildren(...supported.map((d) => new Option(devices[d][0], d)));
+  $('device').value = s.device;
   const [device, refresh, res] = devices[s.device];
   const metric = s.measure;
   const available = data.speed.filter((r) => r.device === s.device);
-  if (!available.some((r) => r.scene === s.map)) s.map = 'pan';
-  $('device').value = s.device;
-  $('map').replaceChildren(
-    ...Object.entries(maps)
-      .filter(([m]) => available.some((r) => r.scene === m))
-      .map(([k, v]) => new Option(v, k)),
-  );
+  const density = scene === 'pan' && available.some((r) => r.scene === '4x');
+  $('viewport').hidden = !density;
+  if (!density || s.map !== '4x') s.map = scene;
   $('map').value = s.map;
+  $('scope').textContent = scenes[s.scene][0] + ' · Whole map, including all layers and labels';
   $('measure').value = metric;
   const rows = keys.map((m) => available.find((r) => r.scene === s.map && r.path === m));
   const unit = { fps: ' fps', ms_per_frame: ' ms', cold_map_ms: ' ms', glyph_bytes: ' MB' }[metric];
@@ -98,10 +125,10 @@ export function details(data, s) {
   const keys = [s.a, s.b],
     map = s.scene.startsWith('map-');
   const allowed = s.color
-    ? ['methods']
+    ? ['label', 'methods']
     : map
       ? ['timing', 'methods']
-      : ['quality', 'timing', 'methods'];
+      : ['quality', 'label', 'methods'];
   if (!allowed.includes(s.panel)) s.panel = allowed[0];
   for (const b of document.querySelectorAll('[data-panel]')) {
     b.hidden = !allowed.includes(b.dataset.panel);
@@ -109,6 +136,7 @@ export function details(data, s) {
     $(b.dataset.panel).hidden = b.dataset.panel !== s.panel;
   }
   if (s.panel === 'quality') quality(data, s, keys);
+  if (s.panel === 'label') labelCost(data, s, keys);
   if (s.panel === 'timing') timing(data, s, keys);
   if (s.panel === 'methods')
     $('methods').innerHTML =
@@ -116,6 +144,6 @@ export function details(data, s) {
         .map((m, i) => '<div class="method">' + badge(m, i) + '<p>' + methods[m][1] + '</p></div>')
         .join('') +
       (s.color
-        ? '<p class="note">A single SDF can store a silhouette. The original colors still need a paint graph or a color texture. Toggle the halo to try the silhouette separately. Color scenes have no measured quality or timing scores.</p>'
+        ? '<p class="note">A single SDF can store a silhouette. The original colors still need a paint graph or a color texture. Toggle the halo to try the silhouette separately. The live halo is excluded from GPU timings.</p>'
         : '');
 }
