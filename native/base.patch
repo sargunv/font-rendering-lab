@@ -1,0 +1,343 @@
+diff --git a/tools/bench/src/main.rs b/tools/bench/src/main.rs
+--- a/tools/bench/src/main.rs
++++ b/tools/bench/src/main.rs
+@@ -1,234 +1,77 @@
+-//! `mln-bench`, the benchmarks of mln-rs (README.md).
+-
+-mod aslr;
+-mod compare;
+-mod environment;
+-mod fixtures;
+-mod host;
+-mod meter;
+-mod report;
+-mod runner;
+-mod scenario;
+-mod scenarios;
+-mod stats;
+-mod support;
+-
+-use std::path::PathBuf;
+-use std::process::ExitCode;
+-
+-use meter::CountingAllocator;
+-
+-#[cfg(feature = "layout-probe")]
+-mod layout_probe {
+-    include!(concat!(env!("OUT_DIR"), "/layout_probe.rs"));
++#![allow(dead_code,unused_imports)]
++mod environment {#[derive(Debug)] pub struct Gpu{pub name:String,pub backend:String,pub software:bool}}
++mod scenario {
++ #[derive(Default)] pub struct Bench{pub gpu:Option<crate::environment::Gpu>,pub fixtures:Option<String>}
++ impl Bench {pub fn count(&mut self,_:&str,_:u64){} pub fn bytes(&mut self,_:&str,_:u64){}}
+ }
+-
+-#[global_allocator]
+-static ALLOCATOR: CountingAllocator = CountingAllocator;
+-
+-const USAGE: &str = "usage:
+-  mln-bench list [--filter <s>]... [--json]
+-  mln-bench run [--filter <s>]... [--images <dir>] [--json]
+-  mln-bench baseline --out <path> [--filter <s>]...
+-  mln-bench compare <ref> [--filter <s>]... [--rounds <n>] [--max-load <n>] [--own-harness] [--base-samples <path>] [--json]
+-  mln-bench fixtures [--from <dir>]
+-
+---filter keeps the scenarios whose names contain one of the strings.
+-run and compare run each scenario in a process of its own (mln-bench exec).
+---images writes the last image each scenario drew to <dir>, as PNG files
+-named after the scenarios.
+-baseline records three runs of HEAD (plus a layout-probe run when instruction
+-counters work) into <path> for reuse with `compare --base-samples <path>`.
+-compare builds this checkout's harness against <ref> and compares the two
+-(tools/bench/README.md): each metric's change, and its noise, how far it
+-moves between runs, and for instructions between builds of the same code
+-laid out differently; a change over twice its noise is marked. --rounds
+-runs each side n times, and marks the wall time when a rank test finds it
+-changed. --own-harness builds the ref with its own harness instead, and
+-compares the scenarios both harnesses have. --base-samples reuses a
+-recorded baseline for matching scenarios (even from a recent commit or
+-different harness) when the OS family and architecture match, falling back
+-to building <ref> otherwise.
+-Rounds run alone among the machine's benchmark runs,
+-and not at all while its load average is over --max-load (a quarter of its
+-cores by default).
+-fixtures installs the snapshot that tools/bench/fixtures.json names, from its
+-base URL or from a directory laid out as it is.";
+-
+-/// Prints warnings and errors, of the libraries and of the crates they use,
+-/// to stderr.
+-fn log_to_stderr() {
+-    // Fails only if the process has a subscriber already.
+-    let _ = tracing_subscriber::fmt()
+-        .with_max_level(tracing::Level::WARN)
+-        .with_writer(std::io::stderr)
+-        .without_time()
+-        .try_init();
++mod support {pub mod fixtures; pub mod map;}
++use mln_bench_workload::paths::{FRAMES,Path};
++use mln_engine::{camera::CameraOptions,map::MapMode};
++use mln_style::size::Size;
++use support::{fixtures::Fixtures,map::HeadlessMap};
++fn main(){
++ tracing_subscriber::fmt().with_max_level(tracing::Level::WARN).init();
++ let mut bench=scenario::Bench::default();
++ let snapshot=Fixtures::open(&mut bench);
++ let opt=|n:&str|std::env::var(n).unwrap_or_default();
++ let scene=opt("SCENE");
++ let demo=opt("STYLE");
++ let visual=!demo.is_empty();
++ let size=if visual {Size::new(384,184)} else if opt("DESKTOP")=="1"{Size::new(1024,768)}else{Size::new(360,800)};
++ let path=if scene=="turn"{Path::Labels}else{Path::Street};
++ let mut style:serde_json::Value=serde_json::from_str(&path.style(&snapshot)).unwrap();
++ let jp=scene=="tokyo";
++ let jp_face=serde_json::json!([{"url":"asset://fonts/NotoSansJP-Regular.otf","unicode-range":["U+3000-30FF","U+4E00-9FFF","U+FF00-FFEF"]}]);
++ if jp {style=snapshot.style_value(mln_bench_workload::Tiles::Cjk);}
++ if scene!="stock"{
++  let face=if jp {jp_face}else{serde_json::json!("asset://fonts/NotoSans-Regular.ttf")};
++  style["font-faces"]=serde_json::json!({"Noto Sans Regular":face,"Noto Sans Bold":face,"Noto Sans Italic":face});
++ }
++ if visual {style=serde_json::from_slice(&std::fs::read(demo).unwrap()).unwrap();}
++ let steps:usize=opt("STEPS").parse().unwrap_or(if visual {20}else{FRAMES});
++ let tilt=path.camera(&snapshot);
++ let camera=|frame:usize|{
++  let t=frame as f64/steps as f64;
++  let c=(std::f64::consts::TAU*t).cos();
++  let (lat,lon,z,bearing,pitch)=if visual {
++   match scene.as_str(){
++    "rotate"=>(0.,0.,15.,t*90.,0.),
++    "pitch"=>(0.,0.,15.,t*60.,20.+t*40.),
++    "zoom"=>(0.,0.,14.+t*2.0,17.,0.),
++    "curve"=>(0.,0.,15.,t*32.,0.),
++    _=>(0.,0.00001072883605957*t,15.,0.,0.)
++   }
++  } else if jp {(35.6825,139.765+0.008*c,14.,0.,0.)}
++  else if scene=="turn"{return tilt(frame*FRAMES/steps)}
++  else{(37.788,-122.4075+0.002*c,16.,0.,0.)};
++  CameraOptions{center:Some(mln_style::geo::LatLng::new(lat,lon).unwrap()),zoom:Some(z),pitch:Some(pitch),bearing:Some(bearing),..Default::default()}
++ };
++ let style=style.to_string();
++ let start=std::time::Instant::now();
++ let mut map=HeadlessMap::open(&mut bench,&snapshot,size,MapMode::Continuous,&style,&camera(0));
++ println!("GPU {:?}",bench.gpu);
++ map.settle();map.wait_for_gpu();
++ let cold=start.elapsed().as_secs_f64()*1000.;
++ if !opt("SAVE").is_empty(){
++  let dir=std::path::PathBuf::from(opt("SAVE")); std::fs::create_dir_all(&dir).unwrap();
++  for i in 0..steps {
++   map.jump(&camera(i));map.settle();map.wait_for_gpu();
++   map.save_image(&dir.join(format!("{i:03}.png")));
++  }
++  println!("SAVED {}",steps);
++  return;
++ }
++ for i in 0..steps{map.jump(&camera(i));map.wait_for_workers();map.draw_frame();}
++ map.jump(&camera(0)); map.settle();map.wait_for_gpu();
++ let mut times=vec![];
++ let (inc,calls)=(map.frames_incomplete(),map.draw_calls());
++ for _ in 0..opt("LAPS").parse().unwrap_or(2){
++  let start=std::time::Instant::now();
++  for i in 0..steps{
++   map.jump(&camera(i));map.draw_frame();map.wait_for_workers();
++  }
++  map.wait_for_gpu();times.push(start.elapsed().as_secs_f64()*1000./steps as f64);
++ }
++ let data=serde_json::json!({"scene":scene,"path":opt("PATH_MODE"),"ms":times,"cold":cold,"incomplete":map.frames_incomplete()-inc,"calls":map.draw_calls()-calls,"stats":null});
++ println!("RESULT {data}");
+ }
+-
+-fn main() -> ExitCode {
+-    // Kept in the binary, never called.
+-    #[cfg(feature = "layout-probe")]
+-    {
+-        let probe: fn(u64) -> u64 = layout_probe::layout_probe;
+-        std::hint::black_box(probe);
+-    }
+-    if std::env::args().nth(1).as_deref() == Some("exec") {
+-        aslr::fix();
+-    }
+-    log_to_stderr();
+-    // Before any thread starts, so that the counters count them all.
+-    meter::start_counters();
+-    match run(std::env::args().skip(1).collect()) {
+-        Ok(()) => ExitCode::SUCCESS,
+-        Err(error) => {
+-            eprintln!("mln-bench: {error}");
+-            ExitCode::FAILURE
+-        }
+-    }
+-}
+-
+-struct Options {
+-    filters: Vec<String>,
+-    json: bool,
+-    rounds: Option<usize>,
+-    max_load: Option<f64>,
+-    own_harness: bool,
+-    base_samples: Option<PathBuf>,
+-    out: Option<PathBuf>,
+-    from: Option<PathBuf>,
+-    images: Option<PathBuf>,
+-    /// exec's: the file the scenario writes its last image to.
+-    image: Option<PathBuf>,
+-    positional: Vec<String>,
+-}
+-
+-fn parse(args: Vec<String>) -> Result<Options, String> {
+-    let mut options = Options {
+-        filters: Vec::new(),
+-        json: false,
+-        rounds: None,
+-        max_load: None,
+-        own_harness: false,
+-        base_samples: None,
+-        out: None,
+-        from: None,
+-        images: None,
+-        image: None,
+-        positional: Vec::new(),
+-    };
+-    let mut args = args.into_iter();
+-    while let Some(arg) = args.next() {
+-        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+-        let number = |value: String| value.parse::<f64>().map_err(|_| format!("{arg} needs a number"));
+-        match arg.as_str() {
+-            "--filter" => options.filters.push(value()?),
+-            "--json" => options.json = true,
+-            "--rounds" => options.rounds = Some(value()?.parse().map_err(|_| "--rounds needs a number")?),
+-            "--max-load" => options.max_load = Some(number(value()?)?),
+-            "--own-harness" => options.own_harness = true,
+-            "--base-samples" => options.base_samples = Some(PathBuf::from(value()?)),
+-            "--out" => options.out = Some(PathBuf::from(value()?)),
+-            "--from" => options.from = Some(PathBuf::from(value()?)),
+-            "--images" => options.images = Some(PathBuf::from(value()?)),
+-            "--image" => options.image = Some(PathBuf::from(value()?)),
+-            "-h" | "--help" => return Err(USAGE.to_owned()),
+-            _ if arg.starts_with('-') => return Err(format!("unknown option {arg}\n\n{USAGE}")),
+-            _ => options.positional.push(arg),
+-        }
+-    }
+-    Ok(options)
+-}
+-
+-fn run(args: Vec<String>) -> Result<(), String> {
+-    let options = parse(args)?;
+-    let positional: Vec<&str> = options.positional.iter().map(String::as_str).collect();
+-    match positional.as_slice() {
+-        ["list"] => {
+-            let selected = scenarios::select(&options.filters);
+-            if options.json {
+-                let list: Vec<serde_json::Value> = selected
+-                    .iter()
+-                    .map(|scenario| {
+-                        serde_json::json!({
+-                            "name": scenario.name,
+-                            "kind": scenario.kind,
+-                            "question": scenario.question,
+-                        })
+-                    })
+-                    .collect();
+-                println!("{}", serde_json::Value::Array(list));
+-            } else {
+-                for scenario in selected {
+-                    println!("{}\n  {}", scenario.name, scenario.question);
+-                }
+-            }
+-            Ok(())
+-        }
+-        ["run"] => {
+-            let selected = scenarios::select(&options.filters);
+-            if selected.is_empty() {
+-                return Err("no scenario matches the filters".to_owned());
+-            }
+-            if cfg!(debug_assertions) {
+-                eprintln!("mln-bench: this build isn't optimized; `mise run bench` builds the benchmark profile");
+-            }
+-            runner::check_build()?;
+-            let binary = std::env::current_exe().map_err(|error| error.to_string())?;
+-            if let Some(dir) = &options.images {
+-                std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+-            }
+-            let _measuring = host::measuring(false)?;
+-            let mut runs = Vec::new();
+-            for scenario in selected {
+-                eprintln!("mln-bench: {}", scenario.name);
+-                let image =
+-                    options.images.as_ref().map(|dir| dir.join(format!("{}.png", scenario.name.replace('/', "-"))));
+-                runs.push(runner::run_in_process(&binary, scenario.name, image.as_deref())?);
+-            }
+-            if options.json {
+-                println!("{}", serde_json::to_string_pretty(&runs).map_err(|error| error.to_string())?);
+-            } else {
+-                print!("{}", report::runs_text(&runs));
+-            }
+-            Ok(())
+-        }
+-        ["baseline"] => {
+-            let out = options.out.ok_or("baseline needs --out <path>")?;
+-            compare::record_baseline(&options.filters, &out)
+-        }
+-        ["compare", base] => {
+-            let comparison = compare::compare(&compare::Options {
+-                base: (*base).to_owned(),
+-                filters: options.filters,
+-                rounds: options.rounds,
+-                max_load: options.max_load.unwrap_or_else(host::default_max_load),
+-                own_harness: options.own_harness,
+-                base_samples: options.base_samples,
+-            })?;
+-            if options.json {
+-                println!("{}", serde_json::to_string_pretty(&comparison).map_err(|error| error.to_string())?);
+-            } else {
+-                print!("{}", compare::text(&comparison));
+-            }
+-            Ok(())
+-        }
+-        ["fixtures"] => {
+-            let origin = match &options.from {
+-                Some(dir) => fixtures::Origin::Dir(dir),
+-                None => fixtures::Origin::Url,
+-            };
+-            let manifest = fixtures::Manifest::current();
+-            let dir = fixtures::install(manifest, &fixtures::cache_root()?, &origin)?;
+-            // stderr, so that the JSON of a run that installs the fixtures
+-            // first stays alone on stdout.
+-            eprintln!("mln-bench: snapshot {} is installed in {}", manifest.snapshot, dir.display());
+-            Ok(())
+-        }
+-        ["exec", name, out] => {
+-            let scenario = scenarios::find(name).ok_or_else(|| format!("no scenario {name}"))?;
+-            runner::exec(scenario, &PathBuf::from(out), options.image)
+-        }
+-        _ => Err(USAGE.to_owned()),
+-    }
+-}
+diff --git a/tools/bench/src/support/map.rs b/tools/bench/src/support/map.rs
+--- a/tools/bench/src/support/map.rs
++++ b/tools/bench/src/support/map.rs
+@@ -189,7 +189,7 @@
+         let options = MapOptions {
+             map_mode: mode,
+             size,
+-            scale_factor: 1.0,
++            scale_factor: std::env::var("DPR").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0),
+             // The fonts of the machine would make the work differ between
+             // machines: the snapshot's glyphs have every label's.
+             system_fonts: false,
+@@ -385,7 +385,7 @@
+         self.map.request_repaint().expect("a repaint");
+         let result = self.map.render(DemandMode::Force).expect("a frame render");
+         assert_eq!(result.disposition, FrameDisposition::Rendered, "the frame renders");
+-        self.wait_for_gpu();
++
+         self.frames += 1;
+         if result.mode != RenderMode::Full {
+             self.incomplete += 1;
+@@ -395,7 +395,7 @@
+ 
+     /// Waits for the GPU to finish the frame drawn last: the native backends
+     /// submit it without waiting, and WebGPU leaves it to the device.
+-    fn wait_for_gpu(&mut self) {
++    pub fn wait_for_gpu(&mut self) {
+         let Device::WebGpu(device) = &self.frontend.device else {
+             self.map.finish_gpu_work();
+             return;

@@ -1,0 +1,912 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2853,6 +2853,7 @@
+ name = "mln-rs-engine"
+ version = "0.0.28"
+ dependencies = [
++ "ab_glyph_rasterizer",
+  "approx",
+  "block2 0.6.2",
+  "buffa",
+diff --git a/crates/backends/wgpu/src/bake.rs b/crates/backends/wgpu/src/bake.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/backends/wgpu/src/bake.rs
+@@ -0,0 +1,93 @@
++use std::sync::LazyLock;
++static MODE: LazyLock<String> = LazyLock::new(||std::env::var("PATH_MODE").unwrap_or_else(|_|"slug".into()));
++
++pub fn gpu_cache()->bool {matches!(MODE.as_str(),"gpu"|"gmask"|"crisp")}
++
++pub fn fragment(s:&str)->String {
++    let mode=MODE.as_str();
++    if matches!(mode,"geom"|"near"|"lean"|"edge"|"thin") {
++        let factor=if mode=="thin" {"0.62"} else {"0.76"};
++        let condition=if mode=="lean" {"in.is_halo==0u && drawable.is_text_prop != 0"}else{"drawable.is_text_prop != 0"};
++        return s.replace("let gamma_scaled = in.gamma_scaled;",&format!("let gamma_scaled = select(in.gamma_scaled,{factor}*in.gamma_scaled,{condition});"));
++    }
++    if mode=="sharp" {
++        return s.replace("let gamma_scaled = in.gamma_scaled;","let gamma_scaled = select(in.gamma_scaled,0.76*in.gamma_scaled,in.is_halo==0u);");
++    }
++    if !matches!(mode,"sdf"|"mask"|"gpu"|"gmask"|"crisp"|"hybrid"|"auto"|"route"|"large")||!s.contains("pathHalo("){return s.into()}
++    let start=s.find("let p = local - vec2f(8.0);").expect("monochrome fill");
++    let end=start+s[start..].find("shaded = halo_color * pathHalo").expect("monochrome halo");
++    let end=end+s[end..].find('}').unwrap()+1;
++    let source=include_str!("cache.wgsl")
++        .replace("max(in.gamma_scaled,0.00001)", if mode=="crisp" {"max(in.gamma_scaled*0.76,0.00001)"} else {"max(in.gamma_scaled,0.00001)"})
++        .replace("COVERAGE",if matches!(mode,"mask"|"gmask"){"true"}else{"false"})
++        .replace("USE_PATH",match mode {
++            "hybrid"=>"true",
++            "auto"|"route"=>"tilted || large",
++            "large"=>"large",
++            _=>"false"
++        })
++        .replace("DIRECT_HALO",if mode=="route"{"true"}else{"false"});
++    format!("{}{}{}",&s[..start],source,&s[end..])
++}
++
++pub struct Baker {
++    pipe:wgpu::ComputePipeline,
++}
++impl Baker{
++    fn new(device:&wgpu::Device)->Self{
++        let module=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("outline baker"),source:wgpu::ShaderSource::Wgsl(include_str!("bake.wgsl").into())});
++        let pipe=device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{
++            label:Some("outline baker"),layout:None,module:&module,entry_point:Some("main"),
++            compilation_options:Default::default(),cache:None,
++        });
++        Self{pipe}
++    }
++    pub fn batch(slot:&mut Option<Self>, device:&wgpu::Device,encoder:&mut Option<wgpu::CommandEncoder>,texture:&wgpu::Texture,x:u32,y:u32,stride:usize,data:&[u8]){
++        use wgpu::util::DeviceExt;
++        let mut descriptors=vec![];
++        let mut paths=vec![];
++        let mut width=0;
++        let mut height=0;
++        let word=|i:usize|u32::from_le_bytes(data[i*4..i*4+4].try_into().unwrap());
++        for (i,bytes) in data.chunks_exact(4).enumerate(){
++            if bytes!=b"tnoF"||i+4>data.len()/4||word(i+1)!=0x43616368{continue}
++            let meta=word(i+2);
++            let dims=word(i+3);
++            let w=dims&65535;
++            let h=dims>>16;
++            let rows=(meta>>8) as usize;
++            let dst_x=x+(i%stride) as u32;
++            let dst_y=y+(i/stride+rows) as u32;
++            assert!(rows>=2&&rows<2048&&dst_x+w<=texture.width()&&dst_y+h<=texture.height());
++            descriptors.extend([dst_x,dst_y,dims,meta&255,paths.len() as u32]);
++            for r in 1..rows{for j in 0..32 {paths.push(word(i+r*stride+j));}}
++            width=width.max(w);height=height.max(h);
++        }
++        if descriptors.is_empty(){return}
++        let count=descriptors.len() as u32/5;
++        for i in (4..descriptors.len()).step_by(5){descriptors[i]+=count*5;}
++        descriptors.extend(paths);
++        let bytes:Vec<u8>=descriptors.iter().flat_map(|v|v.to_le_bytes()).collect();
++        let buffer=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{
++            label:Some("glyph programs"),contents:&bytes,usage:wgpu::BufferUsages::STORAGE,
++        });
++        let baker=slot.get_or_insert_with(||Self::new(device));
++        let view=texture.create_view(&Default::default());
++        let group=device.create_bind_group(&wgpu::BindGroupDescriptor{
++            label:Some("glyphs"),layout:&baker.pipe.get_bind_group_layout(0),
++            entries:&[wgpu::BindGroupEntry{binding:0,resource:buffer.as_entire_binding()},
++                wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&view)}],
++        });
++        let enc=encoder.get_or_insert_with(||device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("bake")}));
++        let mut pass=enc.begin_compute_pass(&wgpu::ComputePassDescriptor{label:Some("generate glyphs"),timestamp_writes:None});
++        pass.set_pipeline(&baker.pipe);
++        pass.set_bind_group(0,&group,&[]);
++        pass.dispatch_workgroups(width.div_ceil(8),height.div_ceil(8),count);
++    }
++}
++
++pub fn vertex(s: &str) -> String {
++    if !matches!(MODE.as_str(), "local" | "lite") { return s.to_owned(); }
++    s.replace("out.gamma_scaled = (halo_blur_gamma + EDGE_GAMMA)",
++        "out.gamma_scaled = select(1.0,0.76,drawable.is_text_prop != 0 && in.pixeloffset.w == -256) * (halo_blur_gamma + EDGE_GAMMA)")
++}
+diff --git a/crates/backends/wgpu/src/bake.wgsl b/crates/backends/wgpu/src/bake.wgsl
+new file mode 100644
+--- /dev/null
++++ b/crates/backends/wgpu/src/bake.wgsl
+@@ -0,0 +1,146 @@
++@group(0) @binding(0) var<storage,read> words:array<u32>;
++@group(0) @binding(1) var dst:texture_storage_2d<rgba8unorm,write>;
++fn pathWord(origin:vec2i,i:u32)->u32{return words[u32(origin.x)+i];}
++fn pathBand(x: f32) -> u32 {
++    return u32(clamp(x, 0.0, 11.0));
++}
++
++fn ray(origin: vec2i, base: u32, count: u32, bands: vec2f, p: vec2f, scale: f32, vertical: bool) -> vec2f {
++    var winding: f32 = 0.0;
++    var weight: f32 = 0.0;
++    var nearWinding: f32 = 0.0;
++    var farWinding: f32 = 0.0;
++    var band: u32 = 24u + pathBand(p.y * bands.y);
++    var forward: u32 = 12u + pathBand((p.x - 0.5 / scale) * bands.x);
++    var nonflat: u32 = 49u;
++    if (vertical) {
++        nonflat = 48u;
++        band = pathBand(p.x * bands.x);
++        forward = 36u + pathBand((p.y - 0.5 / scale) * bands.y);
++    }
++    for (var group: u32 = 0u; group < count; group += 32u) {
++        var mask: u32 = (1u << (count & 31u)) - 1u;
++        if (count > 4u) {
++            let words: u32 = base + 1u + 3u * count + (group >> 5u) * 50u;
++            mask = pathWord(origin, words + band) & pathWord(origin, words + band + 12u) &
++                   pathWord(origin, words + forward) & pathWord(origin, words + nonflat);
++        }
++        while (mask != 0u) {
++            let first: u32 = base + 1u + 3u * (group + firstTrailingBit(mask));
++            mask &= mask - 1u;
++            var a: vec2f = unpack2x16float(pathWord(origin, first)) - p;
++            var b: vec2f = unpack2x16float(pathWord(origin, first + 1u)) - p;
++            var c: vec2f = unpack2x16float(pathWord(origin, first + 2u)) - p;
++            if (vertical) { a = a.yx; b = b.yx; c = c.yx; }
++            if (max(a.x, max(b.x, c.x)) * scale < -0.5) { continue; }
++
++            // Determine eligibility from the signs before solving. Testing
++            // rounded roots against [0,1] can lose crossings at shared ends.
++            let signs: u32 = u32(a.y < 0.0) | (u32(b.y < 0.0) << 1u) | (u32(c.y < 0.0) << 2u);
++            let code: u32 = (0x2e74u >> signs) & 257u;
++            if (code == 0u) { continue; }
++            let q: vec2f = (a - b) + (c - b);
++            let r: vec2f = a - b;
++            var t: vec2f = vec2f(0.0);
++            if (abs(q.y) < 0.00001) {
++                t = vec2f(0.5 * a.y / r.y);
++            } else {
++                let d: f32 = sqrt(max(0.0, r.y * r.y - q.y * a.y));
++                t = (vec2f(r.y) + vec2f(-d, d)) / q.y;
++            }
++            let x: vec2f = ((q.x * t - vec2f(2.0 * r.x)) * t + vec2f(a.x)) * scale;
++            if ((code & 1u) != 0u) {
++                if (x.x > -0.5) { nearWinding += 1.0; }
++                if (x.x > 0.5) { farWinding += 1.0; }
++                winding += clamp(x.x + 0.5, 0.0, 1.0);
++                weight = max(weight, 1.0 - 2.0 * abs(x.x));
++            }
++            if (code > 1u) {
++                if (x.y > -0.5) { nearWinding -= 1.0; }
++                if (x.y > 0.5) { farWinding -= 1.0; }
++                winding -= clamp(x.y + 0.5, 0.0, 1.0);
++                weight = max(weight, 1.0 - 2.0 * abs(x.y));
++            }
++        }
++    }
++    // Oppositely wound contours can share an edge. If both sides
++    // are filled, their signed coverages must not cancel at the join.
++    if (nearWinding * farWinding < 0.0) { return vec2f(nearWinding, 0.0); }
++    return vec2f(winding, weight);
++}
++
++fn pathCoverage(origin: vec2i, base: u32, p: vec2f, scale: vec2f) -> f32 {
++    let header: u32 = pathWord(origin, base);
++    let count: u32 = header & 65535u;
++    let bands: vec2f = vec2f(f32((header >> 16u) & 255u), f32(header >> 24u)) / 32.0;
++    // Only the standalone outline starts at zero and fits inside
++    // the twelve bands. COLR clips can extend beyond either edge.
++    let edge = vec2f(0.5) / scale;
++    if (base == 0u && (any(p < -edge) || any((p - edge) * bands > vec2f(12.0)))) { return 0.0; }
++    let h: vec2f = ray(origin, base, count, bands, p, scale.x, false);
++    let v: vec2f = ray(origin, base, count, bands, p, scale.y, true);
++    let combined: f32 = abs(h.x * h.y - v.x * v.y) / max(h.y + v.y, 0.00001526);
++    return min(1.0, max(combined, min(abs(h.x), abs(v.x))));
++}
++
++// Distance is needed only in the halo pass. Reject whole control boxes
++// before approximating their curves by short chords.
++fn distanceToPath(origin:vec2i,p:vec2f)->f32 {
++    let reach = 6.0;
++    let header: u32 = pathWord(origin, 0u);
++    let count: u32 = header & 65535u;
++    let bands: vec2f = vec2f(f32((header >> 16u) & 255u), f32(header >> 24u)) / 32.0;
++
++    var best: f32 = reach * reach;
++    for (var group: u32 = 0u; group < count; group += 32u) {
++        var mask: u32 = (1u << (count & 31u)) - 1u;
++        if (count > 4u) {
++            let words: u32 = 1u + 3u * count + (group >> 5u) * 50u;
++            mask = pathWord(origin, words + pathBand((p.x + reach) * bands.x)) &
++                   pathWord(origin, words + 12u + pathBand((p.x - reach) * bands.x)) &
++                   pathWord(origin, words + 24u + pathBand((p.y + reach) * bands.y)) &
++                   pathWord(origin, words + 36u + pathBand((p.y - reach) * bands.y));
++        }
++        while (mask != 0u) {
++            let k: u32 = 1u + 3u * (group + firstTrailingBit(mask));
++            mask &= mask - 1u;
++            let a: vec2f = unpack2x16float(pathWord(origin, k)) - p;
++            let b: vec2f = unpack2x16float(pathWord(origin, k + 1u)) - p;
++            let c: vec2f = unpack2x16float(pathWord(origin, k + 2u)) - p;
++            let boxDist: vec2f = max(vec2f(0.0), max(min(a, min(b,c)), -max(a, max(b,c))));
++            if (dot(boxDist, boxDist) >= best) { continue; }
++            // A quadratic's consecutive chords differ by a constant vector.
++            // Compute it once, then advance along the same subdivision by addition.
++            let bend = a - 2.0*b + c;
++            var steps: u32 = 1u;
++            if (dot(c-b,c-b) > 0.0) {
++                steps = u32(clamp(ceil(sqrt(8.0 * length(bend))), 1.0, 16.0));
++            }
++            let dt = 1.0 / f32(steps);
++            let acceleration = 2.0 * bend * (dt * dt);
++            var delta = 2.0 * (b - a) * dt + 0.5 * acceleration;
++            var prev = a;
++            for (var j: u32 = 0u; j < steps; j++) {
++                let nearPt: vec2f = prev + delta * clamp(-dot(prev,delta) / max(dot(delta,delta), 1e-12), 0.0, 1.0);
++                best = min(best, dot(nearPt,nearPt));
++                prev += delta;
++                delta += acceleration;
++            }
++
++        }
++    }
++    return sqrt(best);
++}
++@compute @workgroup_size(8,8)
++fn main(@builtin(global_invocation_id) id:vec3u){
++    let k=id.z*5u;
++    let dims=words[k+2u];
++    if(id.x>=(dims&65535u)||id.y>=(dims>>16u)){return;}
++    let density=f32(words[k+3u]);
++    let origin=vec2i(i32(words[k+4u]),0);
++    let p=(vec2f(id.xy)+0.5)/density-8.0;
++    let cov=pathCoverage(origin,0u,p,vec2f(density));
++    let d=distanceToPath(origin,p);
++    let signed=select(-d,d,cov>=0.5);
++    textureStore(dst,vec2u(words[k],words[k+1u])+id.xy,vec4f(0.75+signed/8.0,cov,0.0,0.0));
++}
+diff --git a/crates/backends/wgpu/src/cache.wgsl b/crates/backends/wgpu/src/cache.wgsl
+new file mode 100644
+--- /dev/null
++++ b/crates/backends/wgpu/src/cache.wgsl
+@@ -0,0 +1,24 @@
++let p = local - vec2f(8.0);
++let m = pathWord(origin,2u);
++let density = f32(m & 255u);
++let addr = vec2f(origin) + vec2f(0.0,f32(m >> 8u)) + local * density;
++let cached = textureSampleLevel(texture_icon, texture_icon_sampler, addr / drawable.texsize_icon, 0.0);
++let gamma = max(in.gamma_scaled,0.00001);
++let cov = select(smoothstep(0.75-gamma,0.75+gamma,cached.r),cached.g,COVERAGE);
++let tilted = drawable.pitch_with_map != 0 || drawable.rotate_symbol != 0 || drawable.is_along_line != 0;
++let large = max(scale.x,scale.y)>density*1.2 || min(scale.x,scale.y)>2.0;
++let curves = origin + vec2i(0,1);
++if (in.is_halo != 0u) {
++    if (DIRECT_HALO && (USE_PATH)) {
++        let a = pathCoverage(curves,0u,p,scale);
++        shaded = halo_color * pathHalo(curves,p,6.0-8.0*in.halo_edge,max(8.0*in.gamma_scaled,0.0001),a);
++    } else {
++        let outer = smoothstep(in.halo_edge-gamma,in.halo_edge+gamma,cached.r);
++        let inner = smoothstep(0.75,0.75+2.0*gamma,cached.r);
++        shaded = halo_color * min(outer,1.0-inner);
++    }
++} else if (USE_PATH) {
++    shaded = fill_color * pathCoverage(curves,0u,p,scale);
++} else {
++    shaded = fill_color * cov;
++}
+diff --git a/crates/backends/wgpu/src/gpu.rs b/crates/backends/wgpu/src/gpu.rs
+--- a/crates/backends/wgpu/src/gpu.rs
++++ b/crates/backends/wgpu/src/gpu.rs
+@@ -288,6 +288,7 @@
+     dependents: validation::Dependents,
+     readbacks: SlotMap<ReadbackId, Readback>,
+     /// What draws mips, made for the first texture whose mips are made.
++    baker: Option<crate::bake::Baker>,
+     mipmapper: Option<Mipmapper>,
+     /// The buffer of the last readback taken, which the next readback of
+     /// its size copies into, as a frame read back each time is.
+@@ -371,6 +372,7 @@
+             geometries: SlotMap::with_key(),
+             dependents: validation::Dependents::default(),
+             readbacks: SlotMap::with_key(),
++            baker: None,
+             mipmapper: None,
+             spare_readback: None,
+             #[cfg(feature = "bench")]
+@@ -1092,6 +1094,9 @@
+             }
+         }
+         let format = texture_format(desc.format);
++        if crate::bake::gpu_cache() && format==wgpu::TextureFormat::Rgba8Unorm && desc.usage.sampled && !desc.mipmapped && !desc.usage.render_target {
++            usage |= wgpu::TextureUsages::STORAGE_BINDING;
++        }
+         if desc.usage.render_target {
+             usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+         }
+@@ -1221,6 +1226,9 @@
+             },
+             wgpu::Extent3d { width: region.size.width, height: region.size.height, depth_or_array_layers: 1 },
+         );
++        if crate::bake::gpu_cache() && texture.usage().contains(wgpu::TextureUsages::STORAGE_BINDING) {
++            crate::bake::Baker::batch(&mut self.baker,self.device.device(),&mut self.encoder,texture,region.x,region.y,bytes_per_row as usize/4,data);
++        }
+         self.writes.note_queue_write();
+         Ok(())
+     }
+diff --git a/crates/backends/wgpu/src/lib.rs b/crates/backends/wgpu/src/lib.rs
+--- a/crates/backends/wgpu/src/lib.rs
++++ b/crates/backends/wgpu/src/lib.rs
+@@ -88,3 +88,5 @@
+         &self.texture
+     }
+ }
++
++#[cfg(not(target_family="wasm"))] mod bake;
+diff --git a/crates/backends/wgpu/src/shaders/shader_program.rs b/crates/backends/wgpu/src/shaders/shader_program.rs
+--- a/crates/backends/wgpu/src/shaders/shader_program.rs
++++ b/crates/backends/wgpu/src/shaders/shader_program.rs
+@@ -236,8 +236,8 @@
+             })
+             .map_err(|error| wgpu_error(&format!("shader {name}'s {stage} stage"), &error))
+         };
+-        let vertex_shader_module = create_module("vertex", vertex_source)?;
+-        let fragment_shader_module = create_module("fragment", fragment_source)?;
++        let vertex_shader_module = create_module("vertex", &crate::bake::vertex(vertex_source))?;
++        let fragment_shader_module = create_module("fragment", &crate::bake::fragment(fragment_source))?;
+ 
+         let index_group = match declaration.index {
+             DrawIndex::Uniform(slot) => Some(slot),
+diff --git a/crates/core/builtins/src/layers/symbol/quads.rs b/crates/core/builtins/src/layers/symbol/quads.rs
+--- a/crates/core/builtins/src/layers/symbol/quads.rs
++++ b/crates/core/builtins/src/layers/symbol/quads.rs
+@@ -385,7 +385,12 @@
+                     is_sdf,
+                     color_planes: glyph.metrics.paint.planes(),
+                     section_index: glyph.section_index,
+-                    min_font_scale: Vec2::ZERO,
++                    // A text glyph has no stretched-icon scale. Mark an SDF from
++                    // a local face so the vertex shader can leave PBFs alone.
++                    min_font_scale: if is_sdf && matches!(&glyph.content, PositionedContent::Glyph(id)
++                        if *id != mln_engine::text::glyph::GlyphID::new(id.code)) {
++                        Vec2::new(0.0, -1.0)
++                    } else { Vec2::ZERO },
+                 });
+             }
+         }
+diff --git a/crates/core/engine/Cargo.toml b/crates/core/engine/Cargo.toml
+--- a/crates/core/engine/Cargo.toml
++++ b/crates/core/engine/Cargo.toml
+@@ -99,6 +99,7 @@
+ stub-file-source = []
+ 
+ [dependencies]
++ab_glyph_rasterizer = "0.1.10"
+ bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
+ buffa.workspace = true
+ bytes.workspace = true
+diff --git a/crates/core/engine/src/text/font_face_engine.rs b/crates/core/engine/src/text/font_face_engine.rs
+--- a/crates/core/engine/src/text/font_face_engine.rs
++++ b/crates/core/engine/src/text/font_face_engine.rs
+@@ -260,7 +260,10 @@
+             let mut scratch = SdfScratch::default();
+             requests
+                 .iter()
+-                .map(|&(glyph_id, scale)| to_sdf_with(self.rasterize_color_glyph(glyph_id, scale), &mut scratch))
++                .map(|&(glyph_id, scale)| {
++                    let glyph = self.rasterize_color_glyph(glyph_id, scale);
++                    if crate::text::outline::geometric() { glyph } else { to_sdf_with(glyph, &mut scratch) }
++                })
+                 .collect()
+         }
+     }
+diff --git a/crates/core/engine/src/text/glyph_store.rs b/crates/core/engine/src/text/glyph_store.rs
+--- a/crates/core/engine/src/text/glyph_store.rs
++++ b/crates/core/engine/src/text/glyph_store.rs
+@@ -1189,7 +1189,7 @@
+         for (font, ids) in missing {
+             if let Some(shaper) = self.shapers.get(&font) {
+                 let mut ids: Vec<_> = ids.into_iter().collect();
+-                for id in shaper.color_glyphs(&ids) {
++                for id in if super::outline::cached() { ids.clone() } else { shaper.color_glyphs(&ids) } {
+                     self.face_glyphs.insert(id, None);
+                 }
+                 ids.retain(|id| !self.face_glyphs.contains_key(id));
+diff --git a/crates/core/engine/src/text/mod.rs b/crates/core/engine/src/text/mod.rs
+--- a/crates/core/engine/src/text/mod.rs
++++ b/crates/core/engine/src/text/mod.rs
+@@ -65,3 +65,6 @@
+ #[cfg(test)]
+ #[cfg(feature = "font-face-shaper")]
+ mod tests;
++
++#[cfg(feature="font-face-shaper")]
++pub use outline::stats as path_stats;
+diff --git a/crates/core/engine/src/text/outline.rs b/crates/core/engine/src/text/outline.rs
+--- a/crates/core/engine/src/text/outline.rs
++++ b/crates/core/engine/src/text/outline.rs
+@@ -206,7 +206,14 @@
+         path.at = Vec2::ZERO;
+         path.invalid = false;
+         words.clear();
+-        let result = compile(face, id, &mut path, &mut words);
++        let start=std::time::Instant::now();
++        let mut result = compile(face, id, &mut path, &mut words);
++        if result.metrics.paint==GlyphPaint::OUTLINE {
++            materialize(&mut result,&path.curves,&words,scale);
++            COUNT.fetch_add(1,Relaxed);
++            BYTES.fetch_add(result.bitmap.data().len() as u64,Relaxed);
++            NS.fetch_add(start.elapsed().as_nanos() as u64,Relaxed);
++        }
+         cell.set((path, words));
+         result
+     })
+@@ -293,3 +300,133 @@
+         assert!(pack(&mut vec![0; LIMIT + 1]).is_none());
+     }
+ }
++use std::sync::{LazyLock,atomic::{AtomicU64, Ordering::Relaxed}};
++
++static MODE: LazyLock<String> = LazyLock::new(||std::env::var("PATH_MODE").unwrap_or_else(|_|"slug".into()));
++static COUNT: AtomicU64 = AtomicU64::new(0);
++static BYTES: AtomicU64 = AtomicU64::new(0);
++static NS: AtomicU64 = AtomicU64::new(0);
++static BUCKETS: [AtomicU64;4] = [const { AtomicU64::new(0) };4];
++pub fn stats()->[u64;7] {
++    [COUNT.load(Relaxed), BYTES.load(Relaxed), NS.load(Relaxed),BUCKETS[0].load(Relaxed),BUCKETS[1].load(Relaxed),BUCKETS[2].load(Relaxed),BUCKETS[3].load(Relaxed)]
++}
++
++pub(super) fn cached()->bool { MODE.as_str()!="slug" }
++
++fn raster(curves:&[[Vec2;3]],size:Size,scale:usize,pad:usize)->mln_style::bitmap::AlphaImage {
++    use ab_glyph_rasterizer::{point,Rasterizer};
++    let mut raster=Rasterizer::new(size.width as usize,size.height as usize);
++    let pt=|v:Vec2|point(v.x*scale as f32+pad as f32,v.y*scale as f32+pad as f32);
++    for &[a,b,c] in curves {
++        if c==b {raster.draw_line(pt(a),pt(c));}else{raster.draw_quad(pt(a),pt(b),pt(c));}
++    }
++    let mut image=mln_style::bitmap::AlphaImage::new(size);
++    raster.for_each_pixel(|i,v|image.data[i]=(v*255.).round() as u8);
++    image
++}
++
++fn materialize(g:&mut Glyph, curves:&[[Vec2;3]],words:&[u32],scale:u8) {
++    let scale=usize::from(scale);
++    let mode=MODE.as_str();
++    if mode=="slug" {return;}
++    BUCKETS[scale.trailing_zeros() as usize].fetch_add(1,Relaxed);
++    let metrics=&mut g.metrics;
++    let (w,h)=(metrics.width as usize,metrics.height as usize);
++    if mode=="select" && scale>=4 {return;}
++    if matches!(mode,"local"|"lite"|"geom"|"near"|"lean"|"edge"|"thin"|"cpu"|"cpuwide"|"cpu2"|"double"|"select"|"sharp") {
++        let scale=match mode {
++            "cpu2"|"select"|"sharp"=>scale.max(2),
++            "double"=>(scale*2).min(8),
++            _=>scale
++        };
++        let border=if mode=="cpu" {4} else if matches!(mode,"local"|"lite"|"geom"|"near"|"lean"|"edge"|"thin") {6} else {8};
++        metrics.left-=(border-4) as f32;
++        metrics.top+=(border-4) as f32;
++        let pad=border*scale-1;
++        let size=Size::new((w*scale+2*pad) as u32,(h*scale+2*pad) as u32);
++        metrics.texture_scale=[scale as f32;2];
++        metrics.paint=GlyphPaint::SDF;
++        // The shaper applies its standard SDF transform to the alpha bitmap.
++        let alpha=raster(curves,size,scale,pad);
++        g.bitmap=GlyphBitmap::Alpha(if geometric() {distance_field(curves,alpha,scale,pad)}else{alpha});
++        return;
++    }
++    let gpu=matches!(mode,"gpu"|"gmask"|"crisp");
++    let keep=gpu||matches!(mode,"hybrid"|"auto"|"route"|"large");
++    let pad=8*scale;
++    let size=Size::new((w*scale+2*pad) as u32,(h*scale+2*pad) as u32);
++    let stride=(size.width as usize).max(32);
++    let lines=if keep {words.len().div_ceil(32)} else {0};
++    let rows=lines+1+size.height as usize;
++    let mut output=vec![0u32;stride*rows];
++    output[0]=0x466f6e74;
++    output[1]=0x43616368;
++    output[2]=scale as u32|((lines as u32+1)<<8);
++    output[3]=size.width|(size.height<<16);
++    if keep {
++        for (i,row) in words.chunks(32).enumerate() {
++            output[(i+1)*stride..(i+1)*stride+row.len()].copy_from_slice(row);
++        }
++    }
++    if !gpu {
++        let mask=raster(curves,size,scale,pad);
++        let sdf=super::tiny_sdf::transform_raster_to_sdf(&mask,8.*scale as f64,0.25);
++        for (i,(&a,&d)) in mask.data.iter().zip(&sdf.data).enumerate(){
++            let width=size.width as usize;
++            output[(lines+1+i/width)*stride+i%width]=u32::from(d)|(u32::from(a)<<8);
++        }
++    }
++    g.bitmap=GlyphBitmap::Vector{size:Size::new(stride as u32,rows as u32),data:bytemuck::cast_slice(&output).to_vec()};
++}
++
++pub(super) fn geometric() -> bool {
++    matches!(MODE.as_str(), "local" | "geom" | "near")
++}
++
++// Use the raster only to assign signs. Compare exact distances to the
++// flattened outline everywhere with a two-texel correction around the edge.
++fn distance_field(curves: &[[Vec2; 3]], mut mask: mln_style::bitmap::AlphaImage, density: usize, pad: usize) -> mln_style::bitmap::AlphaImage {
++    let width = mask.size.width as usize;
++    let height = mask.size.height as usize;
++    let scale = density as f32;
++    let near = MODE.as_str() == "near";
++    let reach = if near { 2. } else { 6. * scale };
++    let mut distance = vec![reach * reach; width * height];
++    let pt = |v: Vec2| v * scale + (pad as f32 - 0.5);
++    for &[a, b, c] in curves {
++        let steps = if c == b { 1 } else { (8. * (a - 2.*b + c).length()).sqrt().ceil().clamp(1.,16.) as usize };
++        let mut start = pt(a);
++        for k in 1..=steps {
++            let t = k as f32 / steps as f32;
++            let end = pt(a.lerp(b,t).lerp(b.lerp(c,t),t));
++            let delta = end - start;
++            let inv = 1.0 / delta.length_squared().max(1e-12);
++            let min = (start.min(end) - reach).ceil();
++            let max = (start.max(end) + reach).floor();
++            let x0 = (min.x as usize).min(width);
++            let x1 = (max.x as usize + 1).min(width);
++            for y in min.y as usize..(max.y as usize + 1).min(height) {
++                let dy = y as f32 - start.y;
++                let row = &mut distance[y * width + x0..y * width + x1];
++                for (j, old) in row.iter_mut().enumerate() {
++                    let dx = (j+x0) as f32 - start.x;
++                    let u = ((dx * delta.x + dy * delta.y) * inv).clamp(0.,1.);
++                    let x = dx - u * delta.x;
++                    let y = dy - u * delta.y;
++                    *old = old.min(x*x + y*y);
++                }
++            }
++            start = end;
++        }
++    }
++    let fallback = near.then(|| super::tiny_sdf::transform_raster_to_sdf(&mask,8.*scale as f64,0.25));
++    for (i, (alpha, d)) in mask.data.iter_mut().zip(distance).enumerate() {
++        if let Some(sdf) = &fallback && d >= reach * reach {
++            *alpha = sdf.data[i];
++        } else {
++            let sign = if *alpha >= 128 { 1. } else { -1. };
++            *alpha = (255. * (0.75 + sign * d.sqrt() / (8.*scale))).round() as u8;
++        }
++    }
++    mask
++}
+diff --git a/tools/bench/src/main.rs b/tools/bench/src/main.rs
+--- a/tools/bench/src/main.rs
++++ b/tools/bench/src/main.rs
+@@ -1,234 +1,77 @@
+-//! `mln-bench`, the benchmarks of mln-rs (README.md).
+-
+-mod aslr;
+-mod compare;
+-mod environment;
+-mod fixtures;
+-mod host;
+-mod meter;
+-mod report;
+-mod runner;
+-mod scenario;
+-mod scenarios;
+-mod stats;
+-mod support;
+-
+-use std::path::PathBuf;
+-use std::process::ExitCode;
+-
+-use meter::CountingAllocator;
+-
+-#[cfg(feature = "layout-probe")]
+-mod layout_probe {
+-    include!(concat!(env!("OUT_DIR"), "/layout_probe.rs"));
++#![allow(dead_code,unused_imports)]
++mod environment {#[derive(Debug)] pub struct Gpu{pub name:String,pub backend:String,pub software:bool}}
++mod scenario {
++ #[derive(Default)] pub struct Bench{pub gpu:Option<crate::environment::Gpu>,pub fixtures:Option<String>}
++ impl Bench {pub fn count(&mut self,_:&str,_:u64){} pub fn bytes(&mut self,_:&str,_:u64){}}
+ }
+-
+-#[global_allocator]
+-static ALLOCATOR: CountingAllocator = CountingAllocator;
+-
+-const USAGE: &str = "usage:
+-  mln-bench list [--filter <s>]... [--json]
+-  mln-bench run [--filter <s>]... [--images <dir>] [--json]
+-  mln-bench baseline --out <path> [--filter <s>]...
+-  mln-bench compare <ref> [--filter <s>]... [--rounds <n>] [--max-load <n>] [--own-harness] [--base-samples <path>] [--json]
+-  mln-bench fixtures [--from <dir>]
+-
+---filter keeps the scenarios whose names contain one of the strings.
+-run and compare run each scenario in a process of its own (mln-bench exec).
+---images writes the last image each scenario drew to <dir>, as PNG files
+-named after the scenarios.
+-baseline records three runs of HEAD (plus a layout-probe run when instruction
+-counters work) into <path> for reuse with `compare --base-samples <path>`.
+-compare builds this checkout's harness against <ref> and compares the two
+-(tools/bench/README.md): each metric's change, and its noise, how far it
+-moves between runs, and for instructions between builds of the same code
+-laid out differently; a change over twice its noise is marked. --rounds
+-runs each side n times, and marks the wall time when a rank test finds it
+-changed. --own-harness builds the ref with its own harness instead, and
+-compares the scenarios both harnesses have. --base-samples reuses a
+-recorded baseline for matching scenarios (even from a recent commit or
+-different harness) when the OS family and architecture match, falling back
+-to building <ref> otherwise.
+-Rounds run alone among the machine's benchmark runs,
+-and not at all while its load average is over --max-load (a quarter of its
+-cores by default).
+-fixtures installs the snapshot that tools/bench/fixtures.json names, from its
+-base URL or from a directory laid out as it is.";
+-
+-/// Prints warnings and errors, of the libraries and of the crates they use,
+-/// to stderr.
+-fn log_to_stderr() {
+-    // Fails only if the process has a subscriber already.
+-    let _ = tracing_subscriber::fmt()
+-        .with_max_level(tracing::Level::WARN)
+-        .with_writer(std::io::stderr)
+-        .without_time()
+-        .try_init();
++mod support {pub mod fixtures; pub mod map;}
++use mln_bench_workload::paths::{FRAMES,Path};
++use mln_engine::{camera::CameraOptions,map::MapMode};
++use mln_style::size::Size;
++use support::{fixtures::Fixtures,map::HeadlessMap};
++fn main(){
++ tracing_subscriber::fmt().with_max_level(tracing::Level::WARN).init();
++ let mut bench=scenario::Bench::default();
++ let snapshot=Fixtures::open(&mut bench);
++ let opt=|n:&str|std::env::var(n).unwrap_or_default();
++ let scene=opt("SCENE");
++ let demo=opt("STYLE");
++ let visual=!demo.is_empty();
++ let size=if visual {Size::new(384,184)} else if opt("DESKTOP")=="1"{Size::new(1024,768)}else{Size::new(360,800)};
++ let path=if scene=="turn"{Path::Labels}else{Path::Street};
++ let mut style:serde_json::Value=serde_json::from_str(&path.style(&snapshot)).unwrap();
++ let jp=scene=="tokyo";
++ let jp_face=serde_json::json!([{"url":"asset://fonts/NotoSansJP-Regular.otf","unicode-range":["U+3000-30FF","U+4E00-9FFF","U+FF00-FFEF"]}]);
++ if jp {style=snapshot.style_value(mln_bench_workload::Tiles::Cjk);}
++ if scene!="stock"{
++  let face=if jp {jp_face}else{serde_json::json!("asset://fonts/NotoSans-Regular.ttf")};
++  style["font-faces"]=serde_json::json!({"Noto Sans Regular":face,"Noto Sans Bold":face,"Noto Sans Italic":face});
++ }
++ if visual {style=serde_json::from_slice(&std::fs::read(demo).unwrap()).unwrap();}
++ let steps:usize=opt("STEPS").parse().unwrap_or(if visual {20}else{FRAMES});
++ let tilt=path.camera(&snapshot);
++ let camera=|frame:usize|{
++  let t=frame as f64/steps as f64;
++  let c=(std::f64::consts::TAU*t).cos();
++  let (lat,lon,z,bearing,pitch)=if visual {
++   match scene.as_str(){
++    "rotate"=>(0.,0.,15.,t*90.,0.),
++    "pitch"=>(0.,0.,15.,t*60.,20.+t*40.),
++    "zoom"=>(0.,0.,14.+t*2.0,17.,0.),
++    "curve"=>(0.,0.,15.,t*32.,0.),
++    _=>(0.,0.00001072883605957*t,15.,0.,0.)
++   }
++  } else if jp {(35.6825,139.765+0.008*c,14.,0.,0.)}
++  else if scene=="turn"{return tilt(frame*FRAMES/steps)}
++  else{(37.788,-122.4075+0.002*c,16.,0.,0.)};
++  CameraOptions{center:Some(mln_style::geo::LatLng::new(lat,lon).unwrap()),zoom:Some(z),pitch:Some(pitch),bearing:Some(bearing),..Default::default()}
++ };
++ let style=style.to_string();
++ let start=std::time::Instant::now();
++ let mut map=HeadlessMap::open(&mut bench,&snapshot,size,MapMode::Continuous,&style,&camera(0));
++ println!("GPU {:?}",bench.gpu);
++ map.settle();map.wait_for_gpu();
++ let cold=start.elapsed().as_secs_f64()*1000.;
++ if !opt("SAVE").is_empty(){
++  let dir=std::path::PathBuf::from(opt("SAVE")); std::fs::create_dir_all(&dir).unwrap();
++  for i in 0..steps {
++   map.jump(&camera(i));map.settle();map.wait_for_gpu();
++   map.save_image(&dir.join(format!("{i:03}.png")));
++  }
++  println!("SAVED {}",steps);
++  return;
++ }
++ for i in 0..steps{map.jump(&camera(i));map.wait_for_workers();map.draw_frame();}
++ map.jump(&camera(0)); map.settle();map.wait_for_gpu();
++ let mut times=vec![];
++ let (inc,calls)=(map.frames_incomplete(),map.draw_calls());
++ for _ in 0..opt("LAPS").parse().unwrap_or(2){
++  let start=std::time::Instant::now();
++  for i in 0..steps{
++   map.jump(&camera(i));map.draw_frame();map.wait_for_workers();
++  }
++  map.wait_for_gpu();times.push(start.elapsed().as_secs_f64()*1000./steps as f64);
++ }
++ let data=serde_json::json!({"scene":scene,"path":opt("PATH_MODE"),"ms":times,"cold":cold,"incomplete":map.frames_incomplete()-inc,"calls":map.draw_calls()-calls,"stats":mln_engine::text::path_stats()});
++ println!("RESULT {data}");
+ }
+-
+-fn main() -> ExitCode {
+-    // Kept in the binary, never called.
+-    #[cfg(feature = "layout-probe")]
+-    {
+-        let probe: fn(u64) -> u64 = layout_probe::layout_probe;
+-        std::hint::black_box(probe);
+-    }
+-    if std::env::args().nth(1).as_deref() == Some("exec") {
+-        aslr::fix();
+-    }
+-    log_to_stderr();
+-    // Before any thread starts, so that the counters count them all.
+-    meter::start_counters();
+-    match run(std::env::args().skip(1).collect()) {
+-        Ok(()) => ExitCode::SUCCESS,
+-        Err(error) => {
+-            eprintln!("mln-bench: {error}");
+-            ExitCode::FAILURE
+-        }
+-    }
+-}
+-
+-struct Options {
+-    filters: Vec<String>,
+-    json: bool,
+-    rounds: Option<usize>,
+-    max_load: Option<f64>,
+-    own_harness: bool,
+-    base_samples: Option<PathBuf>,
+-    out: Option<PathBuf>,
+-    from: Option<PathBuf>,
+-    images: Option<PathBuf>,
+-    /// exec's: the file the scenario writes its last image to.
+-    image: Option<PathBuf>,
+-    positional: Vec<String>,
+-}
+-
+-fn parse(args: Vec<String>) -> Result<Options, String> {
+-    let mut options = Options {
+-        filters: Vec::new(),
+-        json: false,
+-        rounds: None,
+-        max_load: None,
+-        own_harness: false,
+-        base_samples: None,
+-        out: None,
+-        from: None,
+-        images: None,
+-        image: None,
+-        positional: Vec::new(),
+-    };
+-    let mut args = args.into_iter();
+-    while let Some(arg) = args.next() {
+-        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+-        let number = |value: String| value.parse::<f64>().map_err(|_| format!("{arg} needs a number"));
+-        match arg.as_str() {
+-            "--filter" => options.filters.push(value()?),
+-            "--json" => options.json = true,
+-            "--rounds" => options.rounds = Some(value()?.parse().map_err(|_| "--rounds needs a number")?),
+-            "--max-load" => options.max_load = Some(number(value()?)?),
+-            "--own-harness" => options.own_harness = true,
+-            "--base-samples" => options.base_samples = Some(PathBuf::from(value()?)),
+-            "--out" => options.out = Some(PathBuf::from(value()?)),
+-            "--from" => options.from = Some(PathBuf::from(value()?)),
+-            "--images" => options.images = Some(PathBuf::from(value()?)),
+-            "--image" => options.image = Some(PathBuf::from(value()?)),
+-            "-h" | "--help" => return Err(USAGE.to_owned()),
+-            _ if arg.starts_with('-') => return Err(format!("unknown option {arg}\n\n{USAGE}")),
+-            _ => options.positional.push(arg),
+-        }
+-    }
+-    Ok(options)
+-}
+-
+-fn run(args: Vec<String>) -> Result<(), String> {
+-    let options = parse(args)?;
+-    let positional: Vec<&str> = options.positional.iter().map(String::as_str).collect();
+-    match positional.as_slice() {
+-        ["list"] => {
+-            let selected = scenarios::select(&options.filters);
+-            if options.json {
+-                let list: Vec<serde_json::Value> = selected
+-                    .iter()
+-                    .map(|scenario| {
+-                        serde_json::json!({
+-                            "name": scenario.name,
+-                            "kind": scenario.kind,
+-                            "question": scenario.question,
+-                        })
+-                    })
+-                    .collect();
+-                println!("{}", serde_json::Value::Array(list));
+-            } else {
+-                for scenario in selected {
+-                    println!("{}\n  {}", scenario.name, scenario.question);
+-                }
+-            }
+-            Ok(())
+-        }
+-        ["run"] => {
+-            let selected = scenarios::select(&options.filters);
+-            if selected.is_empty() {
+-                return Err("no scenario matches the filters".to_owned());
+-            }
+-            if cfg!(debug_assertions) {
+-                eprintln!("mln-bench: this build isn't optimized; `mise run bench` builds the benchmark profile");
+-            }
+-            runner::check_build()?;
+-            let binary = std::env::current_exe().map_err(|error| error.to_string())?;
+-            if let Some(dir) = &options.images {
+-                std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+-            }
+-            let _measuring = host::measuring(false)?;
+-            let mut runs = Vec::new();
+-            for scenario in selected {
+-                eprintln!("mln-bench: {}", scenario.name);
+-                let image =
+-                    options.images.as_ref().map(|dir| dir.join(format!("{}.png", scenario.name.replace('/', "-"))));
+-                runs.push(runner::run_in_process(&binary, scenario.name, image.as_deref())?);
+-            }
+-            if options.json {
+-                println!("{}", serde_json::to_string_pretty(&runs).map_err(|error| error.to_string())?);
+-            } else {
+-                print!("{}", report::runs_text(&runs));
+-            }
+-            Ok(())
+-        }
+-        ["baseline"] => {
+-            let out = options.out.ok_or("baseline needs --out <path>")?;
+-            compare::record_baseline(&options.filters, &out)
+-        }
+-        ["compare", base] => {
+-            let comparison = compare::compare(&compare::Options {
+-                base: (*base).to_owned(),
+-                filters: options.filters,
+-                rounds: options.rounds,
+-                max_load: options.max_load.unwrap_or_else(host::default_max_load),
+-                own_harness: options.own_harness,
+-                base_samples: options.base_samples,
+-            })?;
+-            if options.json {
+-                println!("{}", serde_json::to_string_pretty(&comparison).map_err(|error| error.to_string())?);
+-            } else {
+-                print!("{}", compare::text(&comparison));
+-            }
+-            Ok(())
+-        }
+-        ["fixtures"] => {
+-            let origin = match &options.from {
+-                Some(dir) => fixtures::Origin::Dir(dir),
+-                None => fixtures::Origin::Url,
+-            };
+-            let manifest = fixtures::Manifest::current();
+-            let dir = fixtures::install(manifest, &fixtures::cache_root()?, &origin)?;
+-            // stderr, so that the JSON of a run that installs the fixtures
+-            // first stays alone on stdout.
+-            eprintln!("mln-bench: snapshot {} is installed in {}", manifest.snapshot, dir.display());
+-            Ok(())
+-        }
+-        ["exec", name, out] => {
+-            let scenario = scenarios::find(name).ok_or_else(|| format!("no scenario {name}"))?;
+-            runner::exec(scenario, &PathBuf::from(out), options.image)
+-        }
+-        _ => Err(USAGE.to_owned()),
+-    }
+-}
+diff --git a/tools/bench/src/support/map.rs b/tools/bench/src/support/map.rs
+--- a/tools/bench/src/support/map.rs
++++ b/tools/bench/src/support/map.rs
+@@ -189,7 +189,7 @@
+         let options = MapOptions {
+             map_mode: mode,
+             size,
+-            scale_factor: 1.0,
++            scale_factor: std::env::var("DPR").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0),
+             // The fonts of the machine would make the work differ between
+             // machines: the snapshot's glyphs have every label's.
+             system_fonts: false,
+@@ -385,7 +385,7 @@
+         self.map.request_repaint().expect("a repaint");
+         let result = self.map.render(DemandMode::Force).expect("a frame render");
+         assert_eq!(result.disposition, FrameDisposition::Rendered, "the frame renders");
+-        self.wait_for_gpu();
++
+         self.frames += 1;
+         if result.mode != RenderMode::Full {
+             self.incomplete += 1;
+@@ -395,7 +395,7 @@
+ 
+     /// Waits for the GPU to finish the frame drawn last: the native backends
+     /// submit it without waiting, and WebGPU leaves it to the device.
+-    fn wait_for_gpu(&mut self) {
++    pub fn wait_for_gpu(&mut self) {
+         let Device::WebGpu(device) = &self.frontend.device else {
+             self.map.finish_gpu_work();
+             return;

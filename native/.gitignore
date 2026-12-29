@@ -1,0 +1,12 @@
+/audit/
+/base/
+/src/
+/target/
+/results/
+/phone-target/
+/*-bin
+/*-phone
+/.venv/
+__pycache__/
+.ruff_cache/
+/extra-fonts/

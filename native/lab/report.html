@@ -1,0 +1,55 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Map label comparison</title>
+<!--EXTRA-->
+<style>
+*{box-sizing:border-box}body{font:14px/1.45 var(--font-sans);margin-block:0}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+b{font-weight:600}small,.sub{color:var(--muted-foreground);font-size:12px}
+select,button{font:inherit;color:inherit;background:var(--background);border:1px solid var(--border);border-radius:var(--radius);padding:5px 7px;max-width:100%}
+select,button,input{cursor:pointer}.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.two select{width:100%}.view{overflow:hidden;border-radius:var(--radius);margin:6px 0 3px;aspect-ratio:344/146}
+img{width:100%;display:block;image-rendering:pixelated}input{min-width:80px;flex:1}.right{margin-left:auto}
+#bars{font-variant-numeric:tabular-nums}.bar{display:grid;grid-template-columns:minmax(120px,1fr) 2fr 74px;gap:10px;align-items:center;min-height:27px;font-size:13px}
+.track{height:12px;background:var(--secondary);position:relative;border-radius:3px}
+.track i{display:block;height:100%;border-radius:3px;background:var(--chart-1)}
+.track em{position:absolute;top:-5px;height:22px;border-left:1.5px dashed var(--foreground)}
+.value{text-align:right}hr{border:0;border-top:1px solid var(--border);margin:15px 0}
+#detail{font-size:12px;margin-top:10px}#playback[hidden]{display:none}
+@media(max-width:550px){.two{grid-template-columns:1fr}.bar{gap:5px;font-size:12px;grid-template-columns:115px 1fr 62px}}
+</style></head><body>
+<div class="row"><b>Matched label crops</b><select id="scene" aria-label="Visual scene"></select><button class="right" id="zoom">Magnify 2×</button></div>
+<div class="two"><div><select aria-label="Left renderer" id="a"></select><div class="view"><img id="left" alt="First render"></div><small id="qa"></small></div><div><select aria-label="Right renderer" id="b"></select><div class="view"><img id="right" alt="Second render"></div><small id="qb"></small></div></div>
+<div class="row" id="playback" hidden><button id="play">Play</button><input aria-label="Frame" id="frame" type="range" value="4" min="0" max="19"><span id="counter"></span></div>
+<div class="sub" id="caption"></div>
+<hr>
+<div class="row"><b>Warm frame time</b><select aria-label="Device" id="device"></select><select aria-label="Map" id="map"><option value="pan">SF pan</option><option value="tokyo">Tokyo pan</option><option value="turn">SF tilt</option><option value="4x">SF 4×</option></select></div>
+<div id="bars"></div><div class="sub" id="budget"></div><div id="detail"></div>
+<script>
+const D=/*DATA*/, $=id=>document.getElementById(id)
+function choose(id,items,names,def){const e=$(id);e.replaceChildren(...items.map(k=>new Option(names[k],k)));e.value=items.includes(def)?def:items[0]}
+choose('scene',Object.keys(D.shots),D.scenes,'sf');choose('device',Object.keys(D.devices).filter(d=>D.speed[d+'/pan/base']),D.devices,'motogplay2024')
+let timer,mag=false
+function stop(){clearInterval(timer);timer=null;$('play').textContent='Play'}
+function setup(){stop();const s=$('scene').value,all=Object.keys(D.shots[s]);choose('a',all,D.labels,$('a').value||'base');choose('b',all,D.labels,$('b').value||'local');if(s==='jp')$('map').value='tokyo';if(s==='sf')$('map').value='pan';draw()}
+function draw(){
+ const s=$('scene').value,n=+$('frame').value,map=['sf','jp','tilt'].includes(s)
+ for(let k of ['a','b']){const m=$(k).value,pics=D.shots[s][m],img=$(k==='a'?'left':'right');img.src=pics[n%pics.length];img.style.transform=mag?'scale(2)':'';img.parentNode.style.aspectRatio=map||D.compact?'344/146':'768/368';const q=D.q[s+'/'+m];$('q'+k).textContent=map?'':q?'Still '+q[0].toFixed(2)+' · motion '+q[1].toFixed(2):'Supersampled reference'}
+ $('playback').hidden=map||D.compact;$('counter').textContent=(n+1)+' / 20'
+ $('caption').textContent=map?'Liberty · same camera and 344 × 146 pixel crop from each 720 × 1600 render.':'Errors across 20 full frames vs 6× Slug. Lower is better. Motion measures changes in residual error.'
+ bars()
+}
+function bars(){
+ const dev=$('device').value
+ for (const opt of $('map').options) opt.disabled=!D.speed[dev+'/'+opt.value+'/base']
+ if ($('map').selectedOptions[0].disabled) $('map').value='pan'
+ const scene=$('map').value,dt=dev==='linux'?0:dev.startsWith('HBN')?1000/120:1000/90
+ const rows=Object.entries(D.labels).map(([k,label])=>[k,label,D.speed[dev+'/'+scene+'/'+k]]).filter(r=>r[2]&&(!D.compact||['local','base','slug','crisp','lite','cpu',$('a').value,$('b').value].includes(r[0])))
+ const max=Math.max(dt,...rows.map(r=>r[2][0]))*1.04
+ $('bars').innerHTML=rows.map(([k,label,r])=>'<div class="bar"><span>'+label+'</span><div class="track"><i style="width:'+100*r[0]/max+'%;background:var(--chart-'+(k==='local'?2:1)+')"></i>'+(dt?'<em style="left:'+100*dt/max+'%"></em>':'')+'</div><span class="value">'+r[0].toFixed(2)+' ms</span></div>').join('')||'No measurements for this combination.'
+ $('budget').textContent=(dt?'Dashed line at '+dt.toFixed(2)+' ms per refresh. ':'')+'Offscreen throughput with GPU drain per lap. '+(scene==='turn'&&dt?'Some tilted frames were incomplete.':'')
+ $('detail').textContent=D.compact?'':rows.filter(r=>[$('a').value,$('b').value].includes(r[0])).map(([k,l,r])=>l+' · '+r[1].toFixed(1)+' fps · '+Math.round(r[2])+' ms cold map · '+(r[3]?(r[3]/1e6).toFixed(2)+' MB generated':'unmetered')+' · '+r[4]+' laps').join('   /   ')
+}
+$('zoom').onclick=()=>{mag=!mag;$('zoom').textContent=mag?'Reset zoom':'Magnify 2×';draw()}
+$('scene').onchange=setup;for(let id of ['a','b','frame','device','map'])$(id).oninput=draw
+$('play').onclick=()=>{if(timer){stop();return}$('play').textContent='Pause';timer=setInterval(()=>{$('frame').value=(+$('frame').value+1)%20;draw()},180)}
+setup()
+</script></body></html>

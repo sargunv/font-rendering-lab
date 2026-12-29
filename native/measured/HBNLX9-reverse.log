@@ -1,0 +1,12 @@
+RESULT {"scene":"pan","path":"cpu","ms":[2.1358159666666667,2.48407985],"cold":1113.114583,"incomplete":0,"calls":13760,"stats":[190,206509,1456245,101,89,0,0]}
+RESULT {"scene":"pan","path":"near","ms":[2.8275607666666662,2.2658854],"cold":1119.288542,"incomplete":0,"calls":13760,"stats":[190,291881,18758329,101,89,0,0]}
+RESULT {"scene":"pan","path":"geom","ms":[4.881961816666666,2.8705555499999997],"cold":835.222396,"incomplete":0,"calls":13760,"stats":[190,291881,12859377,101,89,0,0]}
+RESULT {"scene":"pan","path":"crisp","ms":[2.924453133333333,3.0887152833333333],"cold":1010.067708,"incomplete":0,"calls":13760,"stats":[190,1920608,1598967,101,89,0,0]}
+RESULT {"scene":"pan","path":"edge","ms":[5.75680555,5.348090266666666],"cold":2113.489062,"incomplete":0,"calls":13760,"stats":[190,291881,1875525,101,89,0,0]}
+RESULT {"scene":"pan","path":"base","ms":[2.671875,4.062248266666667],"cold":857.409896,"incomplete":0,"calls":13760,"stats":null}
+RESULT {"scene":"tokyo","path":"cpu","ms":[7.093715283333333,7.683559033333333],"cold":1197.375,"incomplete":0,"calls":40866,"stats":[1142,2453549,23834878,545,597,0,0]}
+RESULT {"scene":"tokyo","path":"near","ms":[8.324505216666667,8.618906250000002],"cold":1265.679687,"incomplete":0,"calls":40866,"stats":[1142,3178281,240852076,545,597,0,0]}
+RESULT {"scene":"tokyo","path":"geom","ms":[8.4426823,8.028914933333335],"cold":1174.653645,"incomplete":0,"calls":40866,"stats":[1142,3178281,185659890,545,597,0,0]}
+RESULT {"scene":"tokyo","path":"crisp","ms":[8.217751733333333,8.827222216666666],"cold":1739.8354160000001,"incomplete":0,"calls":40866,"stats":[1142,20417312,23407276,545,597,0,0]}
+RESULT {"scene":"tokyo","path":"edge","ms":[7.93752605,8.511736116666667],"cold":1216.159375,"incomplete":0,"calls":40866,"stats":[1142,3178281,25486957,545,597,0,0]}
+RESULT {"scene":"tokyo","path":"base","ms":[8.38434895,8.058472216666667],"cold":1055.031771,"incomplete":0,"calls":40866,"stats":null}

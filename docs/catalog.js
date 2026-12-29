@@ -1,0 +1,237 @@
+export const groups = {
+  Motion: ['curve', 'rotate', 'pitch', 'zoom', 'pan', 'cjk'],
+  'Size and halos': ['tiny', 'large', 'halo', 'wide', 'blur'],
+  'Real maps': ['map-pan', 'map-tokyo', 'map-turn', 'map-stock'],
+  'Color fonts': ['shield', 'emoji', 'paint'],
+};
+// Title, description, icon, starting frame, initial crop width, optional center.
+export const scenes = {
+  curve: [
+    'Curved street',
+    'Market Street follows a bend as the camera rotates.',
+    'curve',
+    9,
+    346,
+    389,
+    173,
+  ],
+  rotate: ['Rotation', 'Watch the diagonal stems through 85.5° of rotation.', 'rotate', 5, 376],
+  pitch: [
+    'Pitch',
+    'A map-aligned label tilts from 20° to 58° as the bearing changes.',
+    'pitch',
+    7,
+    368,
+  ],
+  zoom: ['Zoom', 'A 17° label grows as the camera moves from zoom 14 to 15.9.', 'zoom', 11, 432],
+  pan: ['Subpixel pan', 'The camera moves one physical pixel across 20 steps.', 'pan', 7, 360],
+  cjk: ['Japanese', 'Noto Sans JP at 18 px rotates against the viewport.', 'type', 4, 366],
+  tiny: ['Small text', 'An 11 px label pans through fractional pixel positions.', 'type', 6, 174],
+  large: ['Large text', 'A 65 px label pans through fractional pixel positions.', 'type', 6, 535],
+  halo: ['Standard halo', 'A 1.5 px white halo around a rotating label.', 'ring', 4, 376],
+  wide: ['Wide halo', 'Watch the outer edge of the 4 px halo for clipping.', 'wide', 4, 355],
+  blur: ['Blurred halo', 'A 1.5 px halo with 1.5 px of blur.', 'blur', 4, 355],
+  'map-pan': [
+    'San Francisco',
+    'Downtown at zoom 16 with all three font stacks set to Noto Sans Regular.',
+    'map',
+    0,
+    500,
+    377,
+    684,
+  ],
+  'map-tokyo': [
+    'Tokyo',
+    'Japanese outlines and Latin PBF glyphs at zoom 14.',
+    'map',
+    0,
+    474,
+    391,
+    300,
+  ],
+  'map-turn': [
+    'Tilted streets',
+    'San Francisco from a 60° pitch, with variable label placement.',
+    'map',
+    0,
+    602,
+    393,
+    845,
+  ],
+  'map-stock': [
+    'PBF control',
+    'Stock Liberty uses supplied glyphs. The recommended paths leave them unchanged.',
+    'map',
+    0,
+    502,
+    377,
+    684,
+  ],
+  shield: [
+    'Route shields',
+    'Palette colors and a text-colored fill in a COLR route shield.',
+    'shield',
+    4,
+    360,
+  ],
+  emoji: [
+    'Color emoji',
+    'Compare Noto COLRv1 with embedded Noto Color Emoji bitmaps.',
+    'face',
+    3,
+    402,
+  ],
+  paint: [
+    'Gradients and clips',
+    'A COLR test font exercises gradients, clips, transparency and blending.',
+    'paint',
+    2,
+    412,
+  ],
+};
+export const methods = {
+  base: [
+    'Original SDF',
+    'Rasterize monochrome outlines at 24 px per em and transform coverage into a signed distance field (SDF).',
+  ],
+  local: [
+    'CPU geometric SDF',
+    'Compute distances to the flattened outline on the CPU. Use coverage for the sign and cache one distance channel at the requested scale. Both fill and halo use 0.76× smoothing for local glyphs.',
+  ],
+  slug: [
+    'Direct Slug',
+    'Evaluate quadratic outlines in the fragment shader for every visible pixel. The halo pass searches nearby segments for the closest edge.',
+  ],
+  crisp: [
+    'GPU geometric SDF',
+    'Compute the sign and contour distance on the GPU at upload time. Sample the cached field with 0.76× smoothing.',
+  ],
+  cpu: [
+    'Demand CPU SDF',
+    'Rasterize into a 24, 48, 96 or 192 px per em bucket. Apply the existing distance transform with four layout units of padding.',
+  ],
+  lite: [
+    'Tuned CPU SDF',
+    'Apply the ordinary CPU distance transform with six units of padding and 0.76× smoothing restricted to local glyphs.',
+  ],
+  ref: [
+    '6× reference',
+    'Render direct Slug at six times the resolution along each axis and average each 6 × 6 pixel block.',
+  ],
+  check: [
+    '6× CPU coverage',
+    'An independent coverage reference using high-resolution CPU masks and the same sixfold reduction.',
+  ],
+  mask: [
+    'CPU coverage',
+    'Bilinearly sample a CPU coverage mask for the fill. Use a cached distance channel for the halo.',
+  ],
+  gmask: [
+    'GPU coverage',
+    'Generate coverage and distance on the GPU. Sample coverage for the fill and distance for the halo.',
+  ],
+  gpu: [
+    'GPU SDF · original AA',
+    'Generate distances from geometry on the GPU with the original smoothing width.',
+  ],
+  sdf: [
+    'CPU SDF · RGBA',
+    'Store the CPU distance transform in the same RGBA texture layout as the coverage experiments.',
+  ],
+  hybrid: [
+    'Slug fill + SDF halo',
+    'Evaluate all fills analytically and sample cached CPU distances for halos.',
+  ],
+  auto: [
+    'Orientation · fill',
+    'Use direct fills for tilted, map-rotated, line-following or magnified text. Use distance fields for the remaining fills and all halos.',
+  ],
+  route: [
+    'Orientation · both',
+    'Evaluate both passes directly for tilted, map-rotated, line-following or magnified text. Use the cached field otherwise.',
+  ],
+  large: ['Magnified fill', 'Use direct fills only when magnified. Keep cached halos.'],
+  select: [
+    '4× bucket switch',
+    'Switch both passes to direct Slug for 4× and 8× requests. Use the 48 px minimum field below that.',
+  ],
+  cpuwide: ['Wide padding', 'Demand CPU SDF with eight layout units of padding.'],
+  cpu2: [
+    '48 px minimum',
+    'Raise the minimum resolution to 48 px per em with eight units of padding.',
+  ],
+  double: ['Double resolution', 'Double each bucket up to 192 px per em and pad by eight units.'],
+  sharp: [
+    'Sharper fill',
+    'Use the 48 px floor and 0.76× smoothing for fills. This early control also changes supplied glyphs.',
+  ],
+  lean: [
+    'Narrow fill',
+    'Use six units of padding and 0.76× smoothing on all text fills, including PBFs.',
+  ],
+  edge: ['Narrow fill + halo', 'Use 0.76× smoothing for text fills and halos, including PBFs.'],
+  thin: ['Extra narrow', 'Reduce smoothing to 0.62× for text fills and halos, including PBFs.'],
+  geom: [
+    'Geometric · global',
+    'CPU geometric SDF with 0.76× smoothing applied to all text, including PBFs.',
+  ],
+  near: [
+    'Near-edge correction',
+    'Correct a CPU distance transform with geometric distances within two texels of the edge. Includes PBF smoothing.',
+  ],
+  raster: [
+    'Rasterized COLR',
+    'Compose the COLR paint graph into demand-scaled color planes on the CPU. Keep foreground color separate where possible.',
+  ],
+  direct: [
+    'Direct COLR',
+    'Evaluate the paint graph in the GPU shader using Slug for the coverage of its paths. Palette colors, clips, gradients and composites come from the graph.',
+  ],
+  bitmap: [
+    'Bitmap strike',
+    'Decode the embedded Noto Color Emoji bitmap at the nearest suitable resolution. This is a different font file with the same emoji.',
+  ],
+};
+export const devices = {
+  motogplay2024: ['Moto G Play 2024', 90, '720 × 1600'],
+  SMA075M: ['Samsung Galaxy A07', 90, '720 × 1600'],
+  HBNLX9Hi: ['Huawei HBN-LX9 · 3.5×', 120, '1260 × 2800'],
+  HBNLX9: ['Huawei HBN-LX9 · 2×', 120, '720 × 1600'],
+  linux: ['Radeon 780M', 0, '2048 × 1536'],
+};
+export const maps = {
+  pan: 'San Francisco',
+  tokyo: 'Tokyo',
+  turn: 'Tilted SF',
+  stock: 'SF · PBF control',
+  '4x': 'SF · 4× density',
+};
+export const paths = {
+  info: 'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0',
+  code: 'm7 7-5 5 5 5m10-10 5 5-5 5m-3-13-4 16',
+  link: 'm10 14 4-4m-4-2 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 0 1-6-6l3-3',
+  pair: 'M3 4h7v16H3zM14 4h7v16h-7z',
+  wipe: 'M3 5h18v14H3zM12 2v20M9 12H5m10 0h4',
+  diff: 'M16 12a7 7 0 1 1-14 0 7 7 0 0 1 14 0M22 12a7 7 0 1 1-14 0 7 7 0 0 1 14 0',
+  prev: 'm15 6-6 6 6 6',
+  next: 'm9 6 6 6-6 6',
+  swap: 'M3 8h18l-4-4m4 12H3l4 4',
+  play: 'M7 4v16l13-8z',
+  pause: 'M8 5v14m8-14v14',
+  minus: 'M5 12h14',
+  plus: 'M5 12h14M12 5v14',
+  close: 'M6 6l12 12M18 6 6 18',
+  curve: 'M4 18C5 6 19 19 20 6M2 18h4v4H2zM18 2h4v4h-4z',
+  rotate: 'M3 10a9 9 0 1 1 2 8M3 4v6h6',
+  pitch: 'm2 11 7-7h13l-7 7zM2 15h13l7-7M2 19h13l7-7',
+  zoom: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6M7 10h6m-3-3v6',
+  pan: 'M2 12h20M6 8l-4 4 4 4m12-8 4 4-4 4M12 2v20M8 6l4-4 4 4M8 18l4 4 4-4',
+  type: 'M4 20 11 4h2l7 16M7 14h10',
+  ring: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+  wide: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  blur: 'M12 2v1m0 18v1M2 12h1m18 0h1M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+  map: 'm2 6 7-3 6 3 7-3v15l-7 3-6-3-7 3zM9 3v15m6-12v15',
+  face: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 10h.2m7.6 0h.2m-8 5q4 5 8 0',
+  shield: 'M12 22C5 19 4 15 4 5l8-3 8 3c0 10-1 14-8 17ZM4 9h16',
+  paint: 'M12 2Q4 11 4 15a8 7 0 0 0 16 0Q20 11 12 2Zm-4 13q0 3 3 3',
+};

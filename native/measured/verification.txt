@@ -1,0 +1,23 @@
+592 timed runs; 311 cells
+HBNLX9 pan base 2.737 slug 7.967 cpu 2.464 local 2.542 lite 2.598 crisp 2.927 hybrid 5.768 auto 4.686 select 2.805
+HBNLX9 tokyo base 8.117 slug 18.045 cpu 7.972 local 8.146 lite 8.206 crisp 8.106 hybrid 10.989 auto 8.811 select 7.614
+HBNLX9 turn base 9.860 slug 12.082 cpu 9.636 hybrid 9.902 auto 10.020 select 9.785
+HBNLX9Hi pan base 5.713 slug 15.701 cpu 5.129 local 5.938 lite 5.708 crisp 5.767 select 6.599
+HBNLX9Hi tokyo base 9.857 slug 30.991 cpu 10.179 local 10.327 lite 10.269 crisp 10.700 select 13.063
+SMA075M pan base 7.305 slug 12.607 cpu 7.235 local 6.295 lite 6.713 crisp 6.999 hybrid 9.669 auto 8.658 select 7.543
+SMA075M tokyo base 14.587 slug 28.258 cpu 14.470 local 17.215 lite 16.634 crisp 14.225 hybrid 18.962 auto 16.028 select 14.512
+SMA075M turn base 19.568 slug 21.435 cpu 19.151 hybrid 20.145 auto 17.423 select 21.694
+linux 4x base 1.035 slug 1.661 cpu 1.041 local 1.061 lite 1.054 crisp 1.080 auto 1.333 select 1.339
+linux pan base 0.879 slug 1.514 cpu 0.915 local 0.803 lite 0.805 crisp 0.829 hybrid 1.145 auto 1.011 select 0.852
+linux stock base 0.805 slug 0.813 cpu 0.806 local 0.800 lite 0.806 crisp 0.802 hybrid 0.839 auto 0.799 select 0.801
+linux tokyo base 2.093 slug 4.229 cpu 2.146 local 2.015 lite 2.002 crisp 2.045 hybrid 2.901 auto 2.079 select 2.045
+linux turn base 5.703 slug 5.369 cpu 5.818 local 5.772 lite 5.482 crisp 5.607 hybrid 5.391 auto 5.554 select 5.616
+motogplay2024 pan base 6.929 slug 31.453 cpu 6.925 local 7.120 lite 7.098 crisp 8.080 hybrid 19.784 auto 16.740 select 7.310
+motogplay2024 tokyo base 24.552 slug 74.523 cpu 24.576 local 24.684 lite 24.775 crisp 25.750 hybrid 40.462 auto 30.026 select 24.850
+motogplay2024 turn base 19.658 slug 49.582 cpu 19.434 hybrid 28.857 auto 23.872 select 19.509
+pan 21 distinct, matches original: ['base']
+stock 4 distinct, matches original: ['base', 'slug', 'cpu', 'mask', 'gpu', 'gmask', 'hybrid', 'auto', 'route', 'large', 'sdf', 'cpuwide', 'cpu2', 'double', 'select', 'crisp', 'local', 'lite']
+turn 22 distinct, matches original: ['base']
+tokyo 22 distinct, matches original: ['base']
+440 outline-only renders identical between scoped and global AA
+All SF crops and full frames reproduced with final binary
